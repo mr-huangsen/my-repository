@@ -69,7 +69,6 @@ class Workflow{
     rclcpp::Publisher<igv_msgs::msg::ControlStatus>::SharedPtr control_status_pub;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr refer_trajectory_pub;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr real_trajectory_pub;
-    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr favoritism_path_pub;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr relay_control_pub;
     
 };

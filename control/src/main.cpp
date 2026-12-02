@@ -83,7 +83,9 @@ int main(int argc, char** argv)
     }
 
     auto& logger = commonlog::get();
-    if (!logger.init(log_path.string(), "control.log")) {
+    commonlog::Options options;
+    options.rotation_interval = std::chrono::minutes(30);
+    if (!logger.init(log_path.string(), "control.log", options)) {
         std::cerr << "日志初始化失败: " << logger.status().last_error << '\n';
         rclcpp::shutdown();
         return EXIT_FAILURE;

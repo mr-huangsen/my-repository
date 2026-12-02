@@ -7,12 +7,13 @@ geometry_msgs::msg::Quaternion createQuaternionMsgFromYaw(double yaw)
 {
     tf2::Quaternion q;
     q.setRPY(0.0, 0.0, yaw);
-    geometry_msgs::msg::Quaternion msg;
-    msg.x = q.x();
-    msg.y = q.y();
-    msg.z = q.z();
-    msg.w = q.w();
-    return msg;
+    return tf2::toMsg(q);
+    // geometry_msgs::msg::Quaternion msg;
+    // msg.x = q.x();
+    // msg.y = q.y();
+    // msg.z = q.z();
+    // msg.w = q.w();
+    // return msg;
 }
 }
 

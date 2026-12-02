@@ -18,7 +18,6 @@ Workflow::Workflow(rclcpp::Node::SharedPtr nh):nh(nh){
     control_status_pub = nh->create_publisher<igv_msgs::msg::ControlStatus>("/control_status",5);
     refer_trajectory_pub = nh->create_publisher<nav_msgs::msg::Path>("/visualized_reference_trajectory",10);
     real_trajectory_pub = nh->create_publisher<nav_msgs::msg::Path>("/visualized_real_trajectory",10);
-    favoritism_path_pub = nh->create_publisher<nav_msgs::msg::Path>("/favoritism_trajectory",10);
     relay_control_pub = nh->create_publisher<std_msgs::msg::String>("/voice_keyword",10);
     trapped_cnt = 0;
     relay_cmd_change_timestamp = nh->now();
@@ -477,18 +476,13 @@ void Workflow::timerCallback_pub()
     //     }
         
         
-    // }
-    // if(DataPool::getInstance()->flag_new_refer_line)
-    // {
-    //     favoritism_path_pub->publish(test_path);
-    //     DataPool::getInstance()->flag_new_refer_line = false;
-    // }
+    // }   
         
 }
 bool Workflow::JudgeIsTrapped(Position m_current_position)
 {
     double time_threshold = 120.0;
-    if(fabs(control_result.speed >= 0.1) && fabs(m_current_position.v) < 0.1)
+    if(fabs(control_result.speed) >= 0.1 && fabs(m_current_position.v) < 0.1)
     {
         trapped_cnt += 1; 
     }

@@ -1,0 +1,8 @@
+# Runtime log directories, including logger state files.
+logs/
+/log/
+
+# Log files and rotated logs outside the directories above.
+*.log
+*.log.*
+*.active
