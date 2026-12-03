@@ -1,12 +1,14 @@
 #pragma once
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <tf2/LinearMath/Quaternion.h>
 #include <nav_msgs/msg/path.hpp>
 #include "datapool.h"
 #include "lattic_plan/Frenet_path.hpp"
 #include "common/path_smoother.h"
 #include <chrono>
 #include <ctime>
+#include <tuple>
 #include "geometry_msgs/msg/pose.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "ilqr/cilqr_solver.hpp"
@@ -18,9 +20,7 @@ private:
     rclcpp::TimerBase::SharedPtr run_timer;
     rclcpp::Publisher<igv_msgs::msg::LocalTrajectory>::SharedPtr trajectory_path_pub;
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr start_point_pub;
-    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_ptr, smooth_path_ptr;
-
-    void timerCallback();
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_ptr, smooth_path_ptr;    
 
     int last_ref_line_match_point_index, last_left_bound_match_point_index, last_right_bound_match_point_index;
     
@@ -36,9 +36,14 @@ public:
 
     ~Plan(){};
 
+private:
     void run();    
 
-    bool is_arrive(FrenetPathPoint m_current_position, LocalTrajectory m_ref_line);
+    void VisualizationPath();
+
+    bool is_arrive(Position m_current_position, LocalTrajectory m_ref_line);
+
+    bool CheckPathData(LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, LocalTrajectory m_ref_line);
 
     void LocalTrajectoryToTestPath(LocalTrajectory trajectory, Trajectory &trajectory_path);
 
@@ -52,12 +57,16 @@ public:
 
     int FindPointByTime(LocalTrajectory local_trajectory, double dt);
 
-    LocalTrajectory PathTransform(FrenetPathPoint ego_state,Eigen::MatrixX4d path);
+    std::tuple<LocalTrajectory, LocalTrajectory, LocalTrajectory> GetLineSection(LocalTrajectory m_ref_line, LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, Position m_current_position);
+
+    geometry_msgs::msg::Quaternion createQuaternionMsgFromYaw(double yaw);
+
+    LocalTrajectory PathTransform(Position ego_state,Eigen::MatrixX4d path);
     
     Position GetStartPlanPoint(Position current_position,LocalTrajectory last_local_trajectory,bool IsNewTask,double dt);
 
-    std::vector<FrenetPathPoint> get_line_part(std::vector<FrenetPathPoint> path, FrenetPathPoint m_current_position, bool &IsRecNewLine, int &last_match_point_index);
+    LocalTrajectory get_line_part(LocalTrajectory path, Position m_current_position, bool &IsRecNewLine, int &last_match_point_index);
    
-    LocalTrajectory get_line_part(LocalTrajectory path, FrenetPathPoint m_current_position, bool &IsRecNewLine, int &last_match_point_index, int waypoint_number);
+    LocalTrajectory get_line_part(LocalTrajectory path, Position m_current_position, bool &IsRecNewLine, int &last_match_point_index, int waypoint_number);
 
 };

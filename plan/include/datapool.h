@@ -77,7 +77,7 @@ public:
         CIlqrConfig cilqr_config;
         LatticConfig lattic_config;
         Location local_point;
-        FrenetPathPoint currect_position;
+        Position currect_position;
         nav_msgs::msg::OccupancyGrid occupancy_grid;
         PredictionStatus prediction_status;
         ObstacleGroup obstacle_group;
@@ -115,12 +115,12 @@ public:
     bool check_location_status(const igv_msgs::msg::Location::SharedPtr temp_location_point);
     
 
-    FrenetPathPoint get_currect_position(); 
+    Position get_currect_position(); 
     ObstacleGroup get_obstacle_group();
     nav_msgs::msg::OccupancyGrid get_occupancy_grid();
     LocalTrajectory get_ref_line();
-    std::vector<FrenetPathPoint> get_left_bound();
-    std::vector<FrenetPathPoint> get_right_bound();
+    LocalTrajectory get_left_bound();
+    LocalTrajectory get_right_bound();
     LatticConfig get_lattic_config();
     CIlqrConfig get_ilqr_config();
 };

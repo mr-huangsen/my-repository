@@ -1,25 +1,8 @@
 #include "plan.h"
-#include <tf2/LinearMath/Quaternion.h>
-
-namespace
-{
-geometry_msgs::msg::Quaternion createQuaternionMsgFromYaw(double yaw)
-{
-    tf2::Quaternion q;
-    q.setRPY(0.0, 0.0, yaw);
-    return tf2::toMsg(q);
-    // geometry_msgs::msg::Quaternion msg;
-    // msg.x = q.x();
-    // msg.y = q.y();
-    // msg.z = q.z();
-    // msg.w = q.w();
-    // return msg;
-}
-}
 
 Plan::Plan(rclcpp::Node::SharedPtr nh):nh(nh)
 {    
-    run_timer = nh->create_wall_timer(std::chrono::duration<double>(DataPool::getInstance()->run_dt), std::bind(&Plan::timerCallback, this));
+    run_timer = nh->create_wall_timer(std::chrono::duration<double>(DataPool::getInstance()->run_dt), std::bind(&Plan::run, this));
     trajectory_path_pub = nh->create_publisher<igv_msgs::msg::LocalTrajectory>("/trajectory_path",5);
     start_point_pub = nh->create_publisher<geometry_msgs::msg::PoseStamped>("/plan_start_point",5);
     path_pub_ptr = nh->create_publisher<nav_msgs::msg::Path>("/visualized_trajectory_path",5);
@@ -33,58 +16,28 @@ void Plan::run()
     auto m_ref_line = DataPool::getInstance()->get_ref_line();
     auto m_occupancy_grid = DataPool::getInstance()->get_occupancy_grid();
     auto m_current_position = DataPool::getInstance()->get_currect_position();
-    LOG_INFO("receive location data,x: {}, y: {}, phi: {}, v: {}",
-        m_current_position.x,
-        m_current_position.y,
-        m_current_position.yaw * 180 / 3.14159,
-        m_current_position.v);
-    if((nh->now().seconds() - DataPool::getInstance()->location_receive_time.seconds()) > 0.2)
+    LOG_INFO("receive location data,x: {}, y: {}, phi: {}, v: {}", m_current_position.x, m_current_position.y, m_current_position.yaw * 180 / 3.14159, m_current_position.v);
+    
+    //检查路径是否有效
+    if(!CheckPathData(m_left_bound,m_right_bound,m_ref_line))
     {
-        LOG_ERROR("no location data!!!!");
         return ;
     }
-    if(m_ref_line.empty())
-    {
-        LOG_ERROR("no ref line!!!!");
-        return ;
-    }
-    if(m_left_bound.empty())
-    {
-        LOG_ERROR("no left bound!!!!");
-        return ;
-    }
-    if(m_right_bound.empty())
-    {
-        LOG_ERROR("no right bound!!!!");
-        return ;
-    }
+
+    //判断是否到达目标点    
     if(is_arrive(m_current_position,m_ref_line))
     {
         trajectory_path.flag_stop = 2;
         trajectory_path.waypoint.clear();
         return ;
     }
-    //获取靠近当前的路径点前20米、后10米的中心线及道路边界
-    //根据当前车辆位置，获取合适的路径切片
-    auto ref_line_section = get_line_part(m_ref_line,m_current_position,DataPool::getInstance()->flag_is_new_task, last_ref_line_match_point_index,point_number);
-    auto left_bound_section = get_line_part(m_left_bound,m_current_position,DataPool::getInstance()->flag_is_new_task, last_left_bound_match_point_index,point_number); 
-    auto right_bound_section = get_line_part(m_right_bound,m_current_position,DataPool::getInstance()->flag_is_new_task, last_right_bound_match_point_index,point_number);        
-    // for(int i = 0;i<ref_line_section.size();i++)
-    // {
-    // }
-    //参考线平滑
-    // if(path_smoother_ptr->run(ref_line_section))
-    // {
-    //     ref_line_section = path_smoother_ptr->result;
-    //     smooth_path = ref_line_section;
-    //     // for(int i = 0;i<ref_line_section.size();i++)
-    //     // {
-    //     // }
-    // }else
-    // {
-    // }
-    // CalcYawAndKappa(ref_line_section);   
 
+    //获取当前规划所需的路段中心线与边界
+    auto line_section = GetLineSection(m_ref_line, m_left_bound, m_right_bound, m_current_position);
+    auto ref_line_section = std::get<0>(line_section);
+    auto left_bound_section = std::get<1>(line_section);
+    auto right_bound_section = std::get<2>(line_section);
+    
     // 获取规划的起始点、待拼接轨迹
     start_plan_point = GetStartPlanPoint(m_current_position, last_local_trajectory, DataPool::getInstance()->flag_is_new_task, DataPool::getInstance()->run_dt);
     LOG_INFO("get start point! x,y,yaw: {}, {}, {}",
@@ -113,13 +66,7 @@ void Plan::run()
     }
     auto plan_time = (nh->now().seconds() - t1.seconds());
     LOG_INFO("plan time : {}", plan_time);
-    
-    // if(plan_time > 0.0 )
-    // {
-    //     for(int i = 0; i < smooth_path.size(); i++)
-    //     {
-    //     }        
-    // }
+        
     //拼接轨迹
     if(!plan_result.empty())
     {
@@ -132,10 +79,10 @@ void Plan::run()
         stitch_trajectory.clear();
         toll_trajectory.clear();
     }
-    LOG_INFO("stitch_trajectory size : {}plan_result size : {}toll_trajectory size: {}",
-        stitch_trajectory.size(),
-        plan_result.size(),
-        toll_trajectory.size());
+
+    LOG_INFO("stitch_trajectory size : {}plan_result size : {}toll_trajectory size: {}", stitch_trajectory.size(), plan_result.size(), toll_trajectory.size());
+    
+    //打印轨迹
     for(int i= 0;i<toll_trajectory.size();i++)
     {
         LOG_INFO("toll_trajectory,x,y,yaw,cur,v,a: {}, {}, {}, {}, {}, {}, {}",
@@ -147,10 +94,38 @@ void Plan::run()
             toll_trajectory[i].v,
             toll_trajectory[i].a);
     }
-    //
+    //给予通讯topic轨迹
     LocalTrajectoryToTestPath(toll_trajectory,trajectory_path);
     last_local_trajectory = toll_trajectory;
     DataPool::getInstance()->flag_is_new_task = false;    
+    
+    //可视化轨迹
+    VisualizationPath();
+}
+
+bool Plan::CheckPathData(LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, LocalTrajectory m_ref_line)
+{
+    if((nh->now().seconds() - DataPool::getInstance()->location_receive_time.seconds()) > 0.2)
+    {
+        LOG_ERROR("no location data!!!!");
+        return false;
+    }
+    if(m_ref_line.empty())
+    {
+        LOG_ERROR("no ref line!!!!");
+        return false;
+    }
+    if(m_left_bound.empty())
+    {
+        LOG_ERROR("no left bound!!!!");
+        return false;
+    }
+    if(m_right_bound.empty())
+    {
+        LOG_ERROR("no right bound!!!!");
+        return false;
+    }
+    return true;
 }
 LocalTrajectory Plan::PathTransform(Position ego_state, Eigen::MatrixX4d path)
 {
@@ -168,7 +143,7 @@ LocalTrajectory Plan::PathTransform(Position ego_state, Eigen::MatrixX4d path)
     return local_path;
 }
 
-bool Plan::is_arrive(FrenetPathPoint m_current_position, LocalTrajectory m_ref_line)
+bool Plan::is_arrive(Position m_current_position, LocalTrajectory m_ref_line)
 {
     auto the_last_point = m_ref_line.back();
     double dist = std::hypot(m_current_position.x - the_last_point.x,m_current_position.y - the_last_point.y);
@@ -182,10 +157,9 @@ bool Plan::is_arrive(FrenetPathPoint m_current_position, LocalTrajectory m_ref_l
         return false;
     }
 }
-void Plan::timerCallback()
-{   
-    
-    run(); 
+
+void Plan::VisualizationPath()
+{
     //可视化的路径
     geometry_msgs::msg::PoseStamped temp_point;
     temp_point.header.stamp = nh->now();
@@ -198,8 +172,7 @@ void Plan::timerCallback()
     pub_path(toll_trajectory,path_pub_ptr);
     if(!smooth_path.empty())
         pub_path(smooth_path, smooth_path_ptr);
-    
- }
+}
 void Plan::LocalTrajectoryToTestPath(LocalTrajectory trajectory, Trajectory &trajectory_path)
 {
     if(trajectory.empty())
@@ -341,7 +314,17 @@ int Plan::FindPointByTime(LocalTrajectory local_trajectory, double dt)
     return 0;
 }
 
-LocalTrajectory Plan::get_line_part(LocalTrajectory path, FrenetPathPoint m_current_position,bool &IsRecNewLine, int &last_match_point_index, int waypoint_number){
+std::tuple<LocalTrajectory, LocalTrajectory, LocalTrajectory> Plan::GetLineSection(LocalTrajectory m_ref_line, LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, Position m_current_position)
+{
+    //获取靠近当前的路径点前20米、后10米的中心线及道路边界
+    //根据当前车辆位置，获取合适的路径切片
+    auto ref_line_section = get_line_part(m_ref_line,m_current_position,DataPool::getInstance()->flag_is_new_task, last_ref_line_match_point_index,point_number);
+    auto left_bound_section = get_line_part(m_left_bound,m_current_position,DataPool::getInstance()->flag_is_new_task, last_left_bound_match_point_index,point_number); 
+    auto right_bound_section = get_line_part(m_right_bound,m_current_position,DataPool::getInstance()->flag_is_new_task, last_right_bound_match_point_index,point_number);        
+    return std::make_tuple(ref_line_section, left_bound_section, right_bound_section);
+}
+
+LocalTrajectory Plan::get_line_part(LocalTrajectory path, Position m_current_position,bool &IsRecNewLine, int &last_match_point_index, int waypoint_number){
     
     double min_distance = 1e6;
     double dx,dy,distance,last_distance;
@@ -410,7 +393,7 @@ LocalTrajectory Plan::get_line_part(LocalTrajectory path, FrenetPathPoint m_curr
         LOG_WARN(" path point number is smaller than {} !", waypoint_number);
         return path;
     }
-    std::vector<FrenetPathPoint> result_path;
+    LocalTrajectory result_path;
     
 
     if(index <  back_point_number)
@@ -432,7 +415,7 @@ LocalTrajectory Plan::get_line_part(LocalTrajectory path, FrenetPathPoint m_curr
 
 }
 
-std::vector<FrenetPathPoint> Plan::get_line_part(std::vector<FrenetPathPoint> path, FrenetPathPoint m_current_position,bool &IsRecNewLine, int &last_match_point_index){
+LocalTrajectory Plan::get_line_part(LocalTrajectory path, Position m_current_position,bool &IsRecNewLine, int &last_match_point_index){
     
     double min_distance = 1e6;
     double dx,dy,distance,last_distance;
@@ -528,7 +511,7 @@ std::vector<FrenetPathPoint> Plan::get_line_part(std::vector<FrenetPathPoint> pa
             break;
         }
     }
-    std::vector<FrenetPathPoint> result_path;
+    LocalTrajectory result_path;
     std::copy(path.begin()+start_index, path.begin() + end_index + 1, std::back_inserter(result_path));
     
     return result_path;
@@ -619,4 +602,10 @@ void Plan::CalcOnlyKappa(LocalTrajectory &local_trajectory, const int start_inde
         local_trajectory[i].cur =
             (ds > kMinDistance) ? std::sin(dphi) / ds : 0.0;
     }
+}
+geometry_msgs::msg::Quaternion Plan::createQuaternionMsgFromYaw(double yaw)
+{
+    tf2::Quaternion q;
+    q.setRPY(0.0, 0.0, yaw);
+    return tf2::toMsg(q);   
 }

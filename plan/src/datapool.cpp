@@ -245,7 +245,7 @@ bool DataPool::check_location_status(const igv_msgs::msg::Location::SharedPtr te
     }
     return true;
 }
-FrenetPathPoint DataPool::get_currect_position(){
+Position DataPool::get_currect_position(){
     std::unique_lock<std::mutex> lock(mutexlocationpoint);
     return currect_position;
 }
@@ -263,11 +263,11 @@ LocalTrajectory DataPool::get_ref_line()
     std::unique_lock<std::mutex> lock(mutexrefline);
     return ref_line;
 }
-std::vector<FrenetPathPoint> DataPool::get_left_bound(){
+LocalTrajectory DataPool::get_left_bound(){
     std::unique_lock<std::mutex> lock(mutexleftbound);
     return left_bound;
 }
-std::vector<FrenetPathPoint> DataPool::get_right_bound(){
+LocalTrajectory DataPool::get_right_bound(){
     std::unique_lock<std::mutex> lock(mutexrightbound);
     return right_bound;
 }
