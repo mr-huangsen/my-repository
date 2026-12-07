@@ -100,17 +100,7 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
 }
 void DataPool::receive_odom_data(const nav_msgs::msg::Odometry::SharedPtr msg)
 {    
-    std::unique_lock<std::mutex> lock(mutexodomdata);  
-    
-    // tf::Matrix3x3 rotationMatrix;    
-    // try
-    // {
-    //     listener_baselinktomap.lookupTransform("/map", "/base_link", ros::Time(0), transformStamped);
-    //     tf::Quaternion tfQuaternion(transformStamped.getRotation().x(), transformStamped.getRotation().y(), transformStamped.getRotation().z(), transformStamped.getRotation().w());
-    //     rotationMatrix.setRotation(tfQuaternion);
-    // }
-    // catch (tf::TransformException& ex) {
-    // }
+    std::unique_lock<std::mutex> lock(mutexodomdata);
     
     double temp_v =  msg->twist.twist.linear.x;
     double temp_delta = msg->twist.twist.angular.z *3.14159/180;   
@@ -205,6 +195,7 @@ void DataPool::receive_location_data(const igv_msgs::msg::Location::SharedPtr ms
         // currect_position.dot_yaw = msg->gyr.z;     
         currect_position.a = 0.0;  
         location_receive_time = nh->now();
+        LOG_INFO("receive location data,x: {}, y: {}, phi: {}, v: {}", currect_position.x, currect_position.y, currect_position.yaw * 180 / 3.14159, currect_position.v);
     }
     else
     {        

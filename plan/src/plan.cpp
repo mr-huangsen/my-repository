@@ -1,4 +1,6 @@
 #include "plan.h"
+#include <spdlog/fmt/fmt.h>
+#include <string>
 
 Plan::Plan(rclcpp::Node::SharedPtr nh):nh(nh)
 {    
@@ -16,7 +18,6 @@ void Plan::run()
     auto m_ref_line = DataPool::getInstance()->get_ref_line();
     auto m_occupancy_grid = DataPool::getInstance()->get_occupancy_grid();
     auto m_current_position = DataPool::getInstance()->get_currect_position();
-    LOG_INFO("receive location data,x: {}, y: {}, phi: {}, v: {}", m_current_position.x, m_current_position.y, m_current_position.yaw * 180 / 3.14159, m_current_position.v);
     
     //检查路径是否有效
     if(!CheckPathData(m_left_bound,m_right_bound,m_ref_line))
@@ -40,17 +41,15 @@ void Plan::run()
     
     // 获取规划的起始点、待拼接轨迹
     start_plan_point = GetStartPlanPoint(m_current_position, last_local_trajectory, DataPool::getInstance()->flag_is_new_task, DataPool::getInstance()->run_dt);
-    LOG_INFO("get start point! x,y,yaw: {}, {}, {}",
-        start_plan_point.x,
-        start_plan_point.y,
-        start_plan_point.yaw);
-    //规划局部路径（lattic plan）
+    LOG_INFO("get start point! x,y,yaw: {}, {}, {}", start_plan_point.x, start_plan_point.y, start_plan_point.yaw);
+
+    //规划局部路径
     rclcpp::Time t1 = nh->now();
-    if(DataPool::getInstance()->plan_type == 1)
+    if(DataPool::getInstance()->plan_type == 1)//（lattic plan）
     {
         plan_result = lattic_plan_ptr->run(start_plan_point, ref_line_section, left_bound_section, right_bound_section, m_obstacle_group);
         smooth_path = lattic_plan_ptr->smooth_path;
-    }else if(DataPool::getInstance()->plan_type == 2)
+    }else if(DataPool::getInstance()->plan_type == 2)// ilqr plan
     {
         Eigen::Vector4d x0 = {start_plan_point.x, start_plan_point.y, start_plan_point.v, start_plan_point.yaw};
         
@@ -82,10 +81,11 @@ void Plan::run()
 
     LOG_INFO("stitch_trajectory size : {}plan_result size : {}toll_trajectory size: {}", stitch_trajectory.size(), plan_result.size(), toll_trajectory.size());
     
-    //打印轨迹
-    for(int i= 0;i<toll_trajectory.size();i++)
+    //将所有轨迹点拼成一条日志，一次性打印
+    std::string trajectory_log;
+    for(std::size_t i = 0; i < toll_trajectory.size(); ++i)
     {
-        LOG_INFO("toll_trajectory,x,y,yaw,cur,v,a: {}, {}, {}, {}, {}, {}, {}",
+        trajectory_log += fmt::format("\n{}, {}, {}, {}, {}, {}, {}",
             i,
             toll_trajectory[i].x,
             toll_trajectory[i].y,
@@ -94,6 +94,8 @@ void Plan::run()
             toll_trajectory[i].v,
             toll_trajectory[i].a);
     }
+    LOG_INFO("toll_trajectory ({} points), i,x,y,yaw(deg),cur,v,a:{}", toll_trajectory.size(), trajectory_log);
+    
     //给予通讯topic轨迹
     LocalTrajectoryToTestPath(toll_trajectory,trajectory_path);
     last_local_trajectory = toll_trajectory;
