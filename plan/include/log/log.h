@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <type_traits>
+#include <spdlog/fmt/fmt.h>
 
 // Initialize commonlog before using the logging macros.
 // The format string and arguments follow fmt syntax, for example:

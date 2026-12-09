@@ -17,7 +17,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ControlStatus.msg"    
   "msg/ICCPStatus.msg"
   "msg/RelayControl.msg"
-  "srv/LocalPath.srv"  
+  "msg/ObstacleBox.msg"
+  "msg/ObstacleBoxArray.msg"
   DEPENDENCIES
   std_msgs
   geometry_msgs

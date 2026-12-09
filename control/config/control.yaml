@@ -1,22 +1,22 @@
 /**:
   ros__parameters:
     # vehicle param
-    L: 1.198
+    L: 1.5114
     Cr: -17685.3
     Cf: -17685.3
     # m: 100.0
     # I: 80.0
     m: 500.0
     I: 336.7
-    lr: 0.6
-    lf: 0.6
+    lr: 0.9571
+    lf: 0.5543
 
     #control alg type
 
     control_alg_type: 0   #0: lqr; 1: mpc; 2: pure pursuit
-    flag_refer_line_follow_type: false #参考线跟踪模式（巡迹）
+    by_time: true #锚点查找依据时间还是距离
     #prediction time
-    prediction_time: 0.2
+    prediction_time: 0.0
     # lat param
     # max iteration
     max_iter: 1000

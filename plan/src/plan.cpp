@@ -1,10 +1,11 @@
 #include "plan.h"
-#include <spdlog/fmt/fmt.h>
-#include <string>
 
 Plan::Plan(rclcpp::Node::SharedPtr nh):nh(nh)
 {    
-    run_timer = nh->create_wall_timer(std::chrono::duration<double>(DataPool::getInstance()->run_dt), std::bind(&Plan::run, this));
+    const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double>(DataPool::getInstance()->run_dt));
+    run_timer = rclcpp::create_timer(nh, nh->get_clock(), period,
+                                   std::bind(&Plan::run, this));
     trajectory_path_pub = nh->create_publisher<igv_msgs::msg::LocalTrajectory>("/trajectory_path",5);
     start_point_pub = nh->create_publisher<geometry_msgs::msg::PoseStamped>("/plan_start_point",5);
     path_pub_ptr = nh->create_publisher<nav_msgs::msg::Path>("/visualized_trajectory_path",5);
@@ -30,6 +31,7 @@ void Plan::run()
     {
         trajectory_path.flag_stop = 2;
         trajectory_path.waypoint.clear();
+        VisualizationPath();
         return ;
     }
 
@@ -40,7 +42,7 @@ void Plan::run()
     auto right_bound_section = std::get<2>(line_section);
     
     // 获取规划的起始点、待拼接轨迹
-    start_plan_point = GetStartPlanPoint(m_current_position, last_local_trajectory, DataPool::getInstance()->flag_is_new_task, DataPool::getInstance()->run_dt);
+    start_plan_point = GetStartPlanPoint(m_current_position, last_local_trajectory, DataPool::getInstance()->run_dt);
     LOG_INFO("get start point! x,y,yaw: {}, {}, {}", start_plan_point.x, start_plan_point.y, start_plan_point.yaw);
 
     //规划局部路径
@@ -99,7 +101,6 @@ void Plan::run()
     //给予通讯topic轨迹
     LocalTrajectoryToTestPath(toll_trajectory,trajectory_path);
     last_local_trajectory = toll_trajectory;
-    DataPool::getInstance()->flag_is_new_task = false;    
     
     //可视化轨迹
     VisualizationPath();
@@ -222,14 +223,13 @@ void Plan::LocalTrajectoryToTestPath(LocalTrajectory trajectory, Trajectory &tra
 Position Plan::GetStartPlanPoint(Position current_position,LocalTrajectory last_local_trajectory,bool IsNewTask,double dt)
 {
     stitch_trajectory.clear(); 
-    auto now = std::chrono::system_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch());
+    // 节点时钟由 use_sim_time 选择时间源，消息时间戳保持微秒。
+    current_position.time = nh->now().nanoseconds() / 1000;
 
-    current_position.time = duration.count(); 
-
-    if(IsNewTask)
+    if(DataPool::getInstance()->is_new_task)
     {             
-        current_position.time += 0.1*1e6;
+        current_position.time += 100'000;
+        DataPool::getInstance()->is_new_task = false;
         return current_position;
     }
     else
@@ -238,7 +238,7 @@ Position Plan::GetStartPlanPoint(Position current_position,LocalTrajectory last_
         if(last_local_trajectory.empty())
         {
             LOG_ERROR("last_local_trajectory is empty !");
-            current_position.time += 0.1*1e6;
+            current_position.time += 100'000;
             return current_position;
         }
         auto desire_position_index = FindPointByTime(last_local_trajectory,dt);
@@ -265,9 +265,6 @@ Position Plan::GetStartPlanPoint(Position current_position,LocalTrajectory last_
         }
         else
         {
-            auto now = std::chrono::system_clock::now();
-            auto duration = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch());
-
             new_position.x = current_position.x + current_position.v * cos(current_position.yaw) * dt;
             new_position.y = current_position.y + current_position.v * sin(current_position.yaw) * dt;
             new_position.yaw = current_position.yaw + current_position.dot_yaw * dt;
@@ -280,8 +277,8 @@ Position Plan::GetStartPlanPoint(Position current_position,LocalTrajectory last_
             new_position.ay = current_position.ay;
             new_position.dot_yaw = current_position.dot_yaw;  
             new_position.cur = 0.0; 
-            new_position.time = duration.count() + 0.1*1e6;  
-            LOG_INFO("location point is the start point.");              
+            new_position.time = nh->now().nanoseconds() / 1000 + 100'000;
+            LOG_INFO("control weak,location point is the start point.");              
         }
         return new_position;
     }
@@ -303,9 +300,7 @@ bool Plan::ControlWeak(Position desire_position, Position current_position)
 }
 int Plan::FindPointByTime(LocalTrajectory local_trajectory, double dt)
 {
-    auto now = std::chrono::system_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch());    
-    uint64_t now_time = duration.count();   
+    const uint64_t now_time = nh->now().nanoseconds() / 1000;
     for(int i = 0;i<local_trajectory.size()-1;i++)
     {        
         if((now_time * 1.0 / 1e6 + dt  >= local_trajectory[i].time  * 1.0 / 1e6) && (now_time  * 1.0 / 1e6 + dt < local_trajectory[i+1].time  * 1.0 / 1e6))
@@ -320,9 +315,9 @@ std::tuple<LocalTrajectory, LocalTrajectory, LocalTrajectory> Plan::GetLineSecti
 {
     //获取靠近当前的路径点前20米、后10米的中心线及道路边界
     //根据当前车辆位置，获取合适的路径切片
-    auto ref_line_section = get_line_part(m_ref_line,m_current_position,DataPool::getInstance()->flag_is_new_task, last_ref_line_match_point_index,point_number);
-    auto left_bound_section = get_line_part(m_left_bound,m_current_position,DataPool::getInstance()->flag_is_new_task, last_left_bound_match_point_index,point_number); 
-    auto right_bound_section = get_line_part(m_right_bound,m_current_position,DataPool::getInstance()->flag_is_new_task, last_right_bound_match_point_index,point_number);        
+    auto ref_line_section = get_line_part(m_ref_line,m_current_position,DataPool::getInstance()->is_new_road_info, last_ref_line_match_point_index,point_number);
+    auto left_bound_section = get_line_part(m_left_bound,m_current_position,DataPool::getInstance()->is_new_road_info, last_left_bound_match_point_index,point_number); 
+    auto right_bound_section = get_line_part(m_right_bound,m_current_position,DataPool::getInstance()->is_new_road_info, last_right_bound_match_point_index,point_number);        
     return std::make_tuple(ref_line_section, left_bound_section, right_bound_section);
 }
 

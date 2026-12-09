@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include "log/log.h"
 #include "datapool.h"
+#include "igv_msgs/msg/control_information.hpp"
 #include "common/differential_tracker.h"
 #include "common/qp_solve.h"
 #include "control/latcontrol.h"

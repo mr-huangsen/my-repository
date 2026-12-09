@@ -73,26 +73,5 @@ struct LateralParam
                    max_diff_phi(0.0),max_dist_between_two_points(0.0){};
 };
 
-struct Position
-{
-    std::uint64_t timestamp = 0; // 微秒时间戳
-    double x = 0.0;
-    double y = 0.0;
-    double phi = 0.0;
-    double dot_phi = 0.0;
-    double v = 0.0;
-    double v_last = 0.0;
-    double a = 0.0;
-    double kappa = 0.0;
-    double steer = 0.0;
-    double roll = 0.0;
-    double pitch = 0.0;
-    int status = 0;
-};
 
-struct LocalTrajectory
-{
-    std::vector<Position> waypoint;
-    std::int32_t flag_stop = 0;
-};
 

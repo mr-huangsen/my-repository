@@ -1,5 +1,6 @@
 #pragma once
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/create_timer.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <tf2/LinearMath/Quaternion.h>
 #include <nav_msgs/msg/path.hpp>
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <ctime>
 #include <tuple>
+#include <string>
 #include "geometry_msgs/msg/pose.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "ilqr/cilqr_solver.hpp"
@@ -63,7 +65,7 @@ private:
 
     LocalTrajectory PathTransform(Position ego_state,Eigen::MatrixX4d path);
     
-    Position GetStartPlanPoint(Position current_position,LocalTrajectory last_local_trajectory,bool IsNewTask,double dt);
+    Position GetStartPlanPoint(Position current_position,LocalTrajectory last_local_trajectory,double dt);
 
     LocalTrajectory get_line_part(LocalTrajectory path, Position m_current_position, bool &IsRecNewLine, int &last_match_point_index);
    

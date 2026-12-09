@@ -1,23 +1,12 @@
 #include "control/workflow.h"
-#include <rclcpp/create_timer.hpp>
 
-namespace {
-geometry_msgs::msg::Quaternion quaternion_from_yaw(double yaw) {
-    tf2::Quaternion q;
-    q.setRPY(0.0, 0.0, yaw);
-    return tf2::toMsg(q);
-}
-}
 
 Workflow::Workflow(rclcpp::Node::SharedPtr nh):nh(nh){
     timer = rclcpp::create_timer(nh, nh->get_clock(), std::chrono::milliseconds(20),
             std::bind(&Workflow::timerCallback, this));
-    timer_2 = rclcpp::create_timer(nh, nh->get_clock(), std::chrono::seconds(1),
-            std::bind(&Workflow::timerCallback_pub, this));
     cmd_vel_pub = nh->create_publisher<igv_msgs::msg::ControlInformation>("/cmd_vel",5);
+    sim_cmd_vel_pub = nh->create_publisher<geometry_msgs::msg::Twist>("/sim_cmd_vel",5);
     control_status_pub = nh->create_publisher<igv_msgs::msg::ControlStatus>("/control_status",5);
-    refer_trajectory_pub = nh->create_publisher<nav_msgs::msg::Path>("/visualized_reference_trajectory",10);
-    real_trajectory_pub = nh->create_publisher<nav_msgs::msg::Path>("/visualized_real_trajectory",10);
     relay_control_pub = nh->create_publisher<std_msgs::msg::String>("/voice_keyword",10);
     trapped_cnt = 0;
     relay_cmd_change_timestamp = nh->now();
@@ -51,16 +40,6 @@ void Workflow::run(){
     //     LOG_ERROR("not receive location data");
     //     return ;        
     // }
-    if (DataPool::getInstance()->is_calibration_mode) 
-    {
-        control_result = DataPool::getInstance()->get_calibration_cmd();
-        if ((nh->now() - DataPool::getInstance()->calibration_cmd_receive_time).seconds() > 0.5) {
-            LOG_INFO("EXIT calibration mode, no calibration cmd received for 0.5s");
-            DataPool::getInstance()->is_calibration_mode = false;
-            clear();
-        }
-        return;
-    }
     if(!m_local_trajectory.waypoint.empty() && DataPool::getInstance()->get_control_status()->location_warp == 0)    
     {  
         LOG_INFO("location receive success, x: ,y: ,yaw: {}, {}, {}",
@@ -70,7 +49,7 @@ void Workflow::run(){
         
         int min_idx = 0;
         
-        if(DataPool::getInstance()->flag_refer_line_follow_type)
+        if(DataPool::getInstance()->by_time)
         {
             FindClosestPointByTime(min_idx,m_local_trajectory);
         }
@@ -88,7 +67,7 @@ void Workflow::run(){
         }
              
 
-        Position ref_point,ref_point_center;
+        Position ref_point;
         ref_point.x = m_local_trajectory.waypoint[min_idx].x;    
         ref_point.y = m_local_trajectory.waypoint[min_idx].y; 
         ref_point.phi = m_local_trajectory.waypoint[min_idx].phi;
@@ -97,61 +76,11 @@ void Workflow::run(){
         ref_point.kappa = m_local_trajectory.waypoint[min_idx].kappa;
         ref_point.dot_phi = ref_point.kappa * ref_point.v;
 
-        int temp_index;        
-        ref_point_center.x = m_local_trajectory.waypoint[min_idx].x + DataPool::getInstance()->get_vehicle_param().lr * cos(m_local_trajectory.waypoint[min_idx].phi);
-        ref_point_center.y = m_local_trajectory.waypoint[min_idx].y + DataPool::getInstance()->get_vehicle_param().lr * sin(m_local_trajectory.waypoint[min_idx].phi);
-        ref_point_center.phi = m_local_trajectory.waypoint[min_idx].phi;
-        ref_point_center.v = m_local_trajectory.waypoint[min_idx].v;
-        ref_point_center.a = m_local_trajectory.waypoint[min_idx].a;        
-        FindClosestPointByDistance(temp_index,m_local_trajectory,ref_point_center);
-        ref_point_center.kappa = m_local_trajectory.waypoint[temp_index].kappa;
-        ref_point_center.dot_phi = ref_point_center.kappa * ref_point_center.v;
-        // LOG_INFO("ref_point.kappa: {}, ref_point_center.kappa: {}", ref_point.kappa, ref_point_center.kappa);
-        Position current_position_center;
-        current_position_center.x = m_current_position.x + DataPool::getInstance()->get_vehicle_param().lr * cos(m_current_position.phi);
-        current_position_center.y = m_current_position.y + DataPool::getInstance()->get_vehicle_param().lr * sin(m_current_position.phi);
-        current_position_center.phi = m_current_position.phi;
-        current_position_center.dot_phi = m_current_position.dot_phi;
-        current_position_center.v = m_current_position.v;
-        current_position_center.a = m_current_position.a;
-        current_position_center.steer = m_current_position.steer;
-        current_position_center.roll = m_current_position.roll;
-        current_position_center.pitch = m_current_position.pitch;
-        current_position_center.phi = m_current_position.phi;
-        //debug
-        geometry_msgs::msg::PoseStamped debug_refer_point;
-        debug_refer_point.header.frame_id = "map";
-        debug_refer_point.header.stamp = nh->now();
-        debug_refer_point.pose.position.x = ref_point.x;
-        debug_refer_point.pose.position.y = ref_point.y;    
-        debug_refer_point.pose.orientation = quaternion_from_yaw(ref_point.phi);
-        geometry_msgs::msg::PoseStamped debug_real_point;
-        debug_real_point.header.frame_id = "map";
-        debug_real_point.header.stamp = nh->now();
-        debug_real_point.pose.position.x = m_current_position.x;
-        debug_real_point.pose.position.y = m_current_position.y;    
-        debug_real_point.pose.orientation = quaternion_from_yaw(m_current_position.phi);
-        debug_inf.refer_trajectory.header.frame_id = "map";
-        debug_inf.refer_trajectory.header.stamp = nh->now();
-        debug_inf.real_trajectory.header.frame_id = "map";
-        debug_inf.real_trajectory.header.stamp = nh->now();
-        if(debug_inf.refer_trajectory.poses.size() <= debug_inf.max_size)
-        {            
-            debug_inf.refer_trajectory.poses.emplace_back(debug_refer_point);
-            debug_inf.real_trajectory.poses.emplace_back(debug_real_point);
-        }
-        else
-        {
-            debug_inf.refer_trajectory.poses.erase(debug_inf.refer_trajectory.poses.begin());
-            debug_inf.real_trajectory.poses.erase(debug_inf.real_trajectory.poses.begin());
-            debug_inf.refer_trajectory.poses.emplace_back(debug_refer_point);
-            debug_inf.real_trajectory.poses.emplace_back(debug_real_point);
-        }
         Position lookahead_point;
         //lon
         control_result = m_lon_control_ptr->lon_calculate(m_current_position,ref_point);
         //lat
-        if(2 == DataPool::getInstance()->control_alg_type || DataPool::getInstance()->path_type != 0)// pure pursuit type
+        if(2 == DataPool::getInstance()->control_alg_type)// pure pursuit type
         {
             // lookfor lookahead point        
             double lookahead_dist = LookaheadDistance(m_current_position,min_idx,m_local_trajectory,m_max_angle);
@@ -165,18 +94,15 @@ void Workflow::run(){
             lookahead_point.kappa = m_local_trajectory.waypoint[lookahead_point_idx].kappa;
             lookahead_point.dot_phi = lookahead_point.kappa * lookahead_point.v;        
             control_result.angle = m_control_pp->lat_calculate(m_current_position,ref_point,lookahead_point);
-        }else{
-            if(0 == DataPool::getInstance()->control_alg_type)// lqr type   
-            {
-                // control_result.angle = m_control_lqr->lat_calculate(current_position_center, ref_point_center, lookahead_point);
-                control_result.angle = m_control_lqr->lat_calculate(m_current_position, ref_point, lookahead_point);
-            }else if(1 == DataPool::getInstance()->control_alg_type)// mpc type
-            {
-                m_control_mpc->u_lat_ << m_current_position.steer;      
-                control_result.angle = m_control_mpc->lat_calculate(m_current_position,ref_point,lookahead_point); 
-                // control_result.angle = m_control_mpc->lat_calculate(current_position_center,ref_point_center,lookahead_point); 
-            }
+        }else if(0 == DataPool::getInstance()->control_alg_type)// lqr type   
+        {
+            control_result.angle = m_control_lqr->lat_calculate(m_current_position, ref_point, lookahead_point);
+        }else if(1 == DataPool::getInstance()->control_alg_type)// mpc type
+        {
+            m_control_mpc->u_lat_ << m_current_position.steer;      
+            control_result.angle = m_control_mpc->lat_calculate(m_current_position,ref_point,lookahead_point); 
         }
+        
        
         control_result.angle = control_result.angle * 180 / 3.14159; 
         
@@ -193,7 +119,6 @@ void Workflow::run(){
     else
     {
         clear();
-        debug_inf.clear();
         // LOG_INFO("no trajectory!!!!!!");
     }
     
@@ -255,7 +180,7 @@ void Workflow::FindClosestPointByTime(int &min_idx, const LocalTrajectory local_
             min_idx = i;
             return ;
         }
-    }           
+    }               
 }
 void Workflow::FindClosestPointByDistance(int &min_idx,const LocalTrajectory m_local_trajectory,Position m_current_position)
 {
@@ -308,16 +233,6 @@ bool Workflow::JudgeIsArrive(int min_idx,Position m_current_position,const Local
             return true;
         }        
     }
-    if(DataPool::getInstance()->path_type != 0)
-    {
-        if(min_idx >= DataPool::getInstance()->vaild_path_index)
-        {
-            LOG_INFO("Arriving at the park line ! ");
-            DataPool::getInstance()->stop_type = 2;
-            return true;
-        }        
-    }
-    
     return false;    
 }
 
@@ -409,34 +324,6 @@ void Workflow::timerCallback()
             relay_control_pub->publish(relay_control);
         }
 
-        if(DataPool::getInstance()->path_type != 0 && 
-           DataPool::getInstance()->is_stop_turn_wheel == 1 && 
-           (nh->now() - DataPool::getInstance()->path_receive_time).seconds() < 2.0)
-        {
-            control_result.speed = 0.0;
-        }
-
-
-        if(DataPool::getInstance()->escape_topic_data == "AEB_run" && !JudgeIsParking() && !DataPool::getInstance()->is_calibration_mode)
-        {
-            // control_result = CalcAEBCmd();
-            clear();
-            DataPool::getInstance()->clear_path();
-            control_result.turnlight = 3;
-            LOG_WARN(" aeb run");
-        }else{
-            DataPool::getInstance()->escape_topic_data = "null";
-        }
-        if(DataPool::getInstance()->is_chassis_link_fail && !JudgeIsParking()) 
-        {
-            clear();
-            DataPool::getInstance()->clear_path();
-            control_result.turnlight = 3;
-            LOG_WARN(" chassis link fail");
-        }else
-        {
-            DataPool::getInstance()->ResetChassisLinkFlag();
-        }
         if(1 == DataPool::getInstance()->get_control_status()->solution)
         {
             control_result.speed = 0.0;
@@ -449,36 +336,16 @@ void Workflow::timerCallback()
         
         cmd_vel_pub->publish(control_result);
         control_status_pub->publish(*temp_status);
-        refer_trajectory_pub->publish(debug_inf.refer_trajectory);
-        real_trajectory_pub->publish(debug_inf.real_trajectory);
-        
+
+        geometry_msgs::msg::Twist sim_cmd_vel;
+        // 前轮转角由度转换为弧度，按自行车模型计算航向角速度。
+        const double steering_angle_rad = control_result.angle * 3.14159265358979323846 / 180.0;
+        sim_cmd_vel.linear.x = control_result.speed;
+        sim_cmd_vel.angular.z = control_result.speed * std::tan(steering_angle_rad) /
+                                DataPool::getInstance()->get_vehicle_param().L;
+        sim_cmd_vel_pub->publish(sim_cmd_vel);
     }
 
-void Workflow::timerCallback_pub()
-{
-    // nav_msgs::msg::Path test_path;
-    // if(!DataPool::getInstance()->get_refer_line().waypoint.empty())
-    // {
-    //     geometry_msgs::msg::PoseStamped test_point;
-    //     test_point.header.frame_id = "map";
-    //     test_point.header.stamp = nh->now();
-    //     for(int i = 0 ;i < DataPool::getInstance()->get_refer_line().waypoint.size();i++)
-    //     {
-    //         test_point.pose.position.x = DataPool::getInstance()->get_refer_line().waypoint[i].x;
-    //         test_point.pose.position.y = DataPool::getInstance()->get_refer_line().waypoint[i].y;    
-    //         test_point.pose.orientation = quaternion_from_yaw(DataPool::getInstance()->get_refer_line().waypoint[i].phi);
-            
-            
-    //         test_path.header.frame_id = "map";
-    //         test_path.header.stamp = nh->now();
-                    
-    //         test_path.poses.emplace_back(test_point);
-    //     }
-        
-        
-    // }   
-        
-}
 bool Workflow::JudgeIsTrapped(Position m_current_position)
 {
     double time_threshold = 120.0;
@@ -520,22 +387,15 @@ double Workflow::SpeedToZero()
     // LOG_INFO("origin speed: {}", now_speed);
     double speed_commond = 0.0;
     double minus_acc,k_minus_stop_speed;
-    if(DataPool::getInstance()->escape_topic_data == "AEB_run")
+    if(1 == DataPool::getInstance()->stop_type)
     {
-        minus_acc = 1.0;
-        k_minus_stop_speed = 0.2;
+        minus_acc = DataPool::getInstance()->acc_stop;
+        k_minus_stop_speed = DataPool::getInstance()->k_stop_speed;
     }
-    else
+    else if(2 == DataPool::getInstance()->stop_type)
     {
-        if(1 == DataPool::getInstance()->stop_type)
-        {
-            minus_acc = DataPool::getInstance()->acc_stop;
-            k_minus_stop_speed = DataPool::getInstance()->k_stop_speed;
-        }else if(2 == DataPool::getInstance()->stop_type)
-        {
-            minus_acc =  DataPool::getInstance()->acc_stop_slow;
-            k_minus_stop_speed = DataPool::getInstance()->k_stop_speed_slow;
-        } 
+        minus_acc = DataPool::getInstance()->acc_stop_slow;
+        k_minus_stop_speed = DataPool::getInstance()->k_stop_speed_slow;
     }
       
 
@@ -569,26 +429,11 @@ double Workflow::SpeedToZero()
     // LOG_INFO("std::floor(speed_commond): {}", std::floor(speed_commond * 10.0) / 10.0);
     return (int(speed_commond * 10.0)) /10.0 ;
 }
-void DebugInf::clear()
-{
-    // refer_trajectory.poses.clear();
-    // real_trajectory.poses.clear();
-}
-
 double  Workflow::brk_press_check(double speed_cmd)
 {
     //当发送停车指令时，加入制动压力2MPa，防止遛坡
            
-    double brk_press = 0;
-    
-    if(DataPool::getInstance()->is_chassis_link_fail)
-    {
-        brk_press = 0.05 * (nh->now() - DataPool::getInstance()->chassis_link_receive_time).seconds()/0.02;
-        brk_press = std::clamp(brk_press,0.0,3.0);
-    }else
-    {
-        brk_press = CalcBrkPress(speed_cmd, start_brake_speed);
-    }
+    double brk_press = CalcBrkPress(speed_cmd, start_brake_speed);
     if(JudgeIsParking())
     {
         if((nh->now() - park_start_time).seconds() > 7.0)
@@ -617,7 +462,7 @@ double Workflow::CalcBrkPress(double speed_cmd, double speed_th)
         {
             brk_press = 0.05 / fabs(now_speed) + speed_th - now_speed;
         }
-        if(IsSlope() || DataPool::getInstance()->path_type != 0)
+        if(IsSlope())
         {
             brk_press += 0.2 + (speed_th - fabs(now_speed));
         }
@@ -652,34 +497,6 @@ bool Workflow::JudgeIsParking()
     }
     return false;
 }
-igv_msgs::msg::ControlInformation Workflow::CalcAEBCmd(){
-
-    auto odom_data = DataPool::getInstance()->get_odom_data();
-    igv_msgs::msg::ControlInformation res;
-    res.torque_rpm_mode = 1;
-    res.turnlight = 3;
-    if(odom_data.twist.twist.linear.x >= 1.5)
-    {
-        res.speed = 0.0;
-        res.angle = odom_data.twist.twist.angular.z;
-        res.brk_press = 6.0;
-    }
-    else if(odom_data.twist.twist.linear.x >= 0.5 && odom_data.twist.twist.linear.x < 1.5)
-    {
-        res.speed = 0.0;
-        res.angle = odom_data.twist.twist.angular.z;
-        res.brk_press = 3.0;
-    }
-    else if(odom_data.twist.twist.linear.x >= 0.0 && odom_data.twist.twist.linear.x < 0.5)
-    {
-        res.speed = 0.0;
-        res.angle = odom_data.twist.twist.angular.z;
-        res.brk_press = 1.0;
-    }
-
-    return res;
-}
-
 bool Workflow::IsSlope()
 {
     return (fabs(DataPool::getInstance()->get_currect_position().pitch) > 4.50/180*3.14159);

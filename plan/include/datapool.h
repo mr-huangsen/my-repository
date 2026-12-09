@@ -21,6 +21,7 @@
 #include <geometry_msgs/msg/quaternion.hpp>
 #include "igv_msgs/msg/local_trajectory.hpp"
 #include "igv_msgs/msg/position.hpp"
+#include "igv_msgs/msg/obstacle_box_array.hpp"
 #include "ilqr/ilqr_config.h"
 typedef igv_msgs::msg::Location Location;
 typedef igv_msgs::msg::LocalTrajectory Trajectory;
@@ -47,6 +48,7 @@ class DataPool{
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub;
     rclcpp::Subscription<igv_msgs::msg::Location>::SharedPtr location_sub;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr occupancy_grid_sub;
+    rclcpp::Subscription<igv_msgs::msg::ObstacleBoxArray>::SharedPtr obstacle_boxes_sub;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr ref_line_sub;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr right_bound_sub;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr left_bound_sub;
@@ -86,7 +88,7 @@ public:
         std::vector<geometry_msgs::msg::Point> corner_points;
         int plan_type;
         double chassis_bias_angle;
-        bool flag_is_new_task;        
+        bool is_new_task, is_new_road_info;        
         rclcpp::Time location_receive_time;
         double distance_forward;
         double distance_back;
@@ -111,6 +113,7 @@ public:
     void receive_ref_line(const nav_msgs::msg::Path::SharedPtr msg);
     void receive_location_data(const igv_msgs::msg::Location::SharedPtr msg);
     void receive_occupancy_grid(const nav_msgs::msg::OccupancyGrid::SharedPtr msg);
+    void receive_obstacle_boxes(const igv_msgs::msg::ObstacleBoxArray::ConstSharedPtr& msg);
     bool check_location(const igv_msgs::msg::Location::SharedPtr temp_location_point);
     bool check_location_status(const igv_msgs::msg::Location::SharedPtr temp_location_point);
     
