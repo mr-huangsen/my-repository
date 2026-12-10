@@ -1,78 +1,103 @@
 #include "datapool.h"
+
+namespace {
+
+template <typename T>
+T DeclarePlanParameter(const rclcpp::Node::SharedPtr& node, const YAML::Node& section,
+                       const std::string& group, const std::string& name, T default_value)
+{
+    const auto value = section[name];
+    return node->declare_parameter<T>(group + "." + name,
+                                      value ? value.as<T>() : default_value);
+}
+
+} // namespace
+
 DataPool* DataPool::instance = nullptr;
 std::mutex DataPool::mtx;
 
 DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
-   
-    plan_type = nh->declare_parameter<int>("plan_type", 1);
-    LOG_INFO("plan_type = {}", plan_type);
-    L = nh->declare_parameter<double>("L", 1.45);
-    LOG_INFO("L = {}", L);
-    currect_position.l = nh->declare_parameter<double>("l", 2.0);
-    LOG_INFO("l = {}", currect_position.l);
-    currect_position.w = nh->declare_parameter<double>("w", 1.0);
-    LOG_INFO("w = {}", currect_position.w);
-    currect_position.h = nh->declare_parameter<double>("h", 1.8);
-    LOG_INFO("h = {}", currect_position.h);
-    distance_forward = nh->declare_parameter<double>("distance_forward", 30.0);
-    LOG_INFO("distance_forward = {}", distance_forward);
-    distance_back = nh->declare_parameter<double>("distance_back", 15.0);
-    LOG_INFO("distance_back = {}", distance_back);
-    sample_point_number = nh->declare_parameter<int>("sample_point_number", 150);
-    LOG_INFO("sample_point_number = {}", sample_point_number);
-    control_cycle = nh->declare_parameter<double>("control_cycle", 0.02);
-    LOG_INFO("control_cycle = {}", control_cycle);
+    const auto config_file = nh->declare_parameter<std::string>(
+        "plan_config", ament_index_cpp::get_package_share_directory("plan") + "/config/plan.yaml");
+    LOG_INFO("plan_config = {}", config_file);
+    const auto config = YAML::LoadFile(config_file);
+    const auto plan_config = config["plan"];
+    if (!plan_config.IsMap() || !plan_config["algorithm"].IsMap() ||
+        !plan_config["lattic"].IsMap()) {
+        throw std::runtime_error("Invalid plan config: expected plan.algorithm and plan.lattic maps in " + config_file);
+    }
+    const auto algorithm = plan_config["algorithm"];
+    const auto lattic = plan_config["lattic"];
+
+    plan_type = DeclarePlanParameter<int>(nh, algorithm, "algorithm", "plan_type", 1);
+    LOG_INFO("algorithm.plan_type = {}", plan_type);
+    L = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "L", 1.45);
+    LOG_INFO("algorithm.L = {}", L);
+    currect_position.l = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "l", 2.0);
+    LOG_INFO("algorithm.l = {}", currect_position.l);
+    currect_position.w = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "w", 1.0);
+    LOG_INFO("algorithm.w = {}", currect_position.w);
+    currect_position.h = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "h", 1.8);
+    LOG_INFO("algorithm.h = {}", currect_position.h);
+    distance_forward = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "distance_forward", 30.0);
+    LOG_INFO("algorithm.distance_forward = {}", distance_forward);
+    distance_back = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "distance_back", 15.0);
+    LOG_INFO("algorithm.distance_back = {}", distance_back);
+    sample_point_number = DeclarePlanParameter<int>(nh, algorithm, "algorithm", "sample_point_number", 150);
+    LOG_INFO("algorithm.sample_point_number = {}", sample_point_number);
+    control_cycle = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "control_cycle", 0.02);
+    LOG_INFO("algorithm.control_cycle = {}", control_cycle);
     //lattic
-    lattic_config.sample_type = nh->declare_parameter<int>("sample_type", 0);
-    LOG_INFO("lattic sample_type = {}", lattic_config.sample_type);
-    lattic_config.MAX_SPEED = nh->declare_parameter<double>("MAX_SPEED", 12.5);
-    LOG_INFO("lattic MAX_SPEED = {}", lattic_config.MAX_SPEED);
-    lattic_config.MAX_SPEED_LAT = nh->declare_parameter<double>("MAX_SPEED_LAT", 100.0);
-    LOG_INFO("lattic MAX_SPEED_LAT = {}", lattic_config.MAX_SPEED_LAT);
-    lattic_config.MAX_ACCEL = nh->declare_parameter<double>("MAX_ACCEL", 10.0);
-    LOG_INFO("lattic MAX_ACCEL = {}", lattic_config.MAX_ACCEL);
-    lattic_config.MAX_CURVATURE = nh->declare_parameter<double>("MAX_CURVATURE", 0.4);
-    LOG_INFO("lattic MAX_CURVATURE = {}", lattic_config.MAX_CURVATURE);
-    lattic_config.MAX_ROAD_WIDTH = nh->declare_parameter<double>("MAX_ROAD_WIDTH", 5.0);
-    LOG_INFO("lattic MAX_ROAD_WIDTH = {}", lattic_config.MAX_ROAD_WIDTH);
-    lattic_config.D_ROAD_W = nh->declare_parameter<double>("D_ROAD_W", 1.0);
-    LOG_INFO("lattic D_ROAD_W = {}", lattic_config.D_ROAD_W);
-    lattic_config.DT = nh->declare_parameter<double>("DT", 0.1);
-    LOG_INFO("lattic DT = {}", lattic_config.DT);
-    lattic_config.MAXT = nh->declare_parameter<double>("MAXT", 15.0);
-    LOG_INFO("lattic MAXT = {}", lattic_config.MAXT);
-    lattic_config.MINT = nh->declare_parameter<double>("MINT", 1.0);
-    LOG_INFO("lattic MINT = {}", lattic_config.MINT);
-    lattic_config.DTIME = nh->declare_parameter<double>("DTIME", 1.0);
-    LOG_INFO("lattic DTIME = {}", lattic_config.DTIME);
-    lattic_config.TARGET_SPEED = nh->declare_parameter<double>("TARGET_SPEED", 1.5);
-    LOG_INFO("lattic TARGET_SPEED = {}", lattic_config.TARGET_SPEED);
-    lattic_config.D_T_S = nh->declare_parameter<double>("D_T_S", 0.3);
-    LOG_INFO("lattic D_T_S = {}", lattic_config.D_T_S);
-    lattic_config.SMALL_SPEED = nh->declare_parameter<double>("SMALL_SPEED", 0.3);
-    LOG_INFO("lattic SMALL_SPEED = {}", lattic_config.SMALL_SPEED);
-    lattic_config.DS = nh->declare_parameter<double>("DS", 5.0);
-    LOG_INFO("lattic DS = {}", lattic_config.DS);
-    lattic_config.MAXS = nh->declare_parameter<double>("MAXS", 15.0);
-    LOG_INFO("lattic MAXS = {}", lattic_config.MAXS);
-    lattic_config.MINS = nh->declare_parameter<double>("MINS", 5.0);
-    LOG_INFO("lattic MINS = {}", lattic_config.MINS);
-    lattic_config.KJ = nh->declare_parameter<double>("KJ", 0.1);
-    LOG_INFO("lattic KJ = {}", lattic_config.KJ);
-    lattic_config.KT = nh->declare_parameter<double>("KT", 0.1);
-    LOG_INFO("lattic KT = {}", lattic_config.KT);
-    lattic_config.KJD = nh->declare_parameter<double>("KJD", 2.0);
-    LOG_INFO("lattic KJD = {}", lattic_config.KJD);
-    lattic_config.KD = nh->declare_parameter<double>("KD", 20.0);
-    LOG_INFO("lattic KD = {}", lattic_config.KD);
-    lattic_config.KLAT = nh->declare_parameter<double>("KLAT", 1.0);
-    LOG_INFO("lattic KLAT = {}", lattic_config.KLAT);
-    lattic_config.KLON = nh->declare_parameter<double>("KLON", 1.0);
-    LOG_INFO("lattic KLON = {}", lattic_config.KLON);
-    lattic_config.KCAC = nh->declare_parameter<double>("KCAC", 0.0);
-    LOG_INFO("lattic KCAC = {}", lattic_config.KCAC);
-    lattic_config.KEFF = nh->declare_parameter<double>("KEFF", 0.0);
-    LOG_INFO("lattic KEFF = {}", lattic_config.KEFF);
+    lattic_config.sample_type = DeclarePlanParameter<int>(nh, lattic, "lattic", "sample_type", 0);
+    LOG_INFO("lattic.sample_type = {}", lattic_config.sample_type);
+    lattic_config.MAX_SPEED = DeclarePlanParameter<double>(nh, lattic, "lattic", "MAX_SPEED", 12.5);
+    LOG_INFO("lattic.MAX_SPEED = {}", lattic_config.MAX_SPEED);
+    lattic_config.MAX_SPEED_LAT = DeclarePlanParameter<double>(nh, lattic, "lattic", "MAX_SPEED_LAT", 100.0);
+    LOG_INFO("lattic.MAX_SPEED_LAT = {}", lattic_config.MAX_SPEED_LAT);
+    lattic_config.MAX_ACCEL = DeclarePlanParameter<double>(nh, lattic, "lattic", "MAX_ACCEL", 10.0);
+    LOG_INFO("lattic.MAX_ACCEL = {}", lattic_config.MAX_ACCEL);
+    lattic_config.MAX_CURVATURE = DeclarePlanParameter<double>(nh, lattic, "lattic", "MAX_CURVATURE", 0.4);
+    LOG_INFO("lattic.MAX_CURVATURE = {}", lattic_config.MAX_CURVATURE);
+    lattic_config.MAX_ROAD_WIDTH = DeclarePlanParameter<double>(nh, lattic, "lattic", "MAX_ROAD_WIDTH", 5.0);
+    LOG_INFO("lattic.MAX_ROAD_WIDTH = {}", lattic_config.MAX_ROAD_WIDTH);
+    lattic_config.D_ROAD_W = DeclarePlanParameter<double>(nh, lattic, "lattic", "D_ROAD_W", 1.0);
+    LOG_INFO("lattic.D_ROAD_W = {}", lattic_config.D_ROAD_W);
+    lattic_config.DT = DeclarePlanParameter<double>(nh, lattic, "lattic", "DT", 0.1);
+    LOG_INFO("lattic.DT = {}", lattic_config.DT);
+    lattic_config.MAXT = DeclarePlanParameter<double>(nh, lattic, "lattic", "MAXT", 15.0);
+    LOG_INFO("lattic.MAXT = {}", lattic_config.MAXT);
+    lattic_config.MINT = DeclarePlanParameter<double>(nh, lattic, "lattic", "MINT", 1.0);
+    LOG_INFO("lattic.MINT = {}", lattic_config.MINT);
+    lattic_config.DTIME = DeclarePlanParameter<double>(nh, lattic, "lattic", "DTIME", 1.0);
+    LOG_INFO("lattic.DTIME = {}", lattic_config.DTIME);
+    lattic_config.TARGET_SPEED = DeclarePlanParameter<double>(nh, lattic, "lattic", "TARGET_SPEED", 1.5);
+    LOG_INFO("lattic.TARGET_SPEED = {}", lattic_config.TARGET_SPEED);
+    lattic_config.D_T_S = DeclarePlanParameter<double>(nh, lattic, "lattic", "D_T_S", 0.3);
+    LOG_INFO("lattic.D_T_S = {}", lattic_config.D_T_S);
+    lattic_config.SMALL_SPEED = DeclarePlanParameter<double>(nh, lattic, "lattic", "SMALL_SPEED", 0.3);
+    LOG_INFO("lattic.SMALL_SPEED = {}", lattic_config.SMALL_SPEED);
+    lattic_config.DS = DeclarePlanParameter<double>(nh, lattic, "lattic", "DS", 5.0);
+    LOG_INFO("lattic.DS = {}", lattic_config.DS);
+    lattic_config.MAXS = DeclarePlanParameter<double>(nh, lattic, "lattic", "MAXS", 15.0);
+    LOG_INFO("lattic.MAXS = {}", lattic_config.MAXS);
+    lattic_config.MINS = DeclarePlanParameter<double>(nh, lattic, "lattic", "MINS", 5.0);
+    LOG_INFO("lattic.MINS = {}", lattic_config.MINS);
+    lattic_config.KJ = DeclarePlanParameter<double>(nh, lattic, "lattic", "KJ", 0.1);
+    LOG_INFO("lattic.KJ = {}", lattic_config.KJ);
+    lattic_config.KT = DeclarePlanParameter<double>(nh, lattic, "lattic", "KT", 0.1);
+    LOG_INFO("lattic.KT = {}", lattic_config.KT);
+    lattic_config.KJD = DeclarePlanParameter<double>(nh, lattic, "lattic", "KJD", 2.0);
+    LOG_INFO("lattic.KJD = {}", lattic_config.KJD);
+    lattic_config.KD = DeclarePlanParameter<double>(nh, lattic, "lattic", "KD", 20.0);
+    LOG_INFO("lattic.KD = {}", lattic_config.KD);
+    lattic_config.KLAT = DeclarePlanParameter<double>(nh, lattic, "lattic", "KLAT", 1.0);
+    LOG_INFO("lattic.KLAT = {}", lattic_config.KLAT);
+    lattic_config.KLON = DeclarePlanParameter<double>(nh, lattic, "lattic", "KLON", 1.0);
+    LOG_INFO("lattic.KLON = {}", lattic_config.KLON);
+    lattic_config.KCAC = DeclarePlanParameter<double>(nh, lattic, "lattic", "KCAC", 0.0);
+    LOG_INFO("lattic.KCAC = {}", lattic_config.KCAC);
+    lattic_config.KEFF = DeclarePlanParameter<double>(nh, lattic, "lattic", "KEFF", 0.0);
+    LOG_INFO("lattic.KEFF = {}", lattic_config.KEFF);
 
     //ilqr
     cilqr_config.dt = nh->declare_parameter<double>("delta_t", 0.1);
@@ -130,11 +155,11 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
     cilqr_config.accept_step_threshold = nh->declare_parameter<double>("accept_step_threshold", 0.5);
     LOG_INFO("ilqr accept_step_threshold = {}", cilqr_config.accept_step_threshold);
 
-    cilqr_config.wheelbase = nh->declare_parameter<double>("wheelbase", 1.198);
+    cilqr_config.wheelbase = L;
     LOG_INFO("ilqr wheelbase = {}", cilqr_config.wheelbase);
-    cilqr_config.width = nh->declare_parameter<double>("width", 1.8);
+    cilqr_config.width = currect_position.w;
     LOG_INFO("ilqr width = {}", cilqr_config.width);
-    cilqr_config.length = nh->declare_parameter<double>("length", 2.5);
+    cilqr_config.length = currect_position.l;
     LOG_INFO("ilqr length = {}", cilqr_config.length);
     cilqr_config.velo_max = nh->declare_parameter<double>("velo_max", 1.5);
     LOG_INFO("ilqr velo_max = {}", cilqr_config.velo_max);

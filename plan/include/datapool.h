@@ -23,6 +23,9 @@
 #include "igv_msgs/msg/position.hpp"
 #include "igv_msgs/msg/obstacle_box_array.hpp"
 #include "ilqr/ilqr_config.h"
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <yaml-cpp/yaml.h>
+#include <stdexcept>
 typedef igv_msgs::msg::Location Location;
 typedef igv_msgs::msg::LocalTrajectory Trajectory;
 
@@ -93,7 +96,7 @@ public:
         double distance_forward;
         double distance_back;
         double run_dt; //运行周期 50Hz
-        double L;        
+        double L;   //车辆轴距     
         geometry_msgs::msg::TransformStamped transformStamped;
 
         std::mutex mutexobstacle;

@@ -24,11 +24,13 @@ private:
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr start_point_pub;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_ptr, smooth_path_ptr;    
 
-    int last_ref_line_match_point_index, last_left_bound_match_point_index, last_right_bound_match_point_index;
+    int last_ref_line_match_point_index = -1;
+    int last_left_bound_match_point_index = -1;
+    int last_right_bound_match_point_index = -1;
     
     LocalTrajectory last_local_trajectory, stitch_trajectory, plan_result, toll_trajectory, smooth_path;
     Trajectory trajectory_path;
-    int point_number = 150;
+    int point_number = DataPool::getInstance()->sample_point_number;
     Position start_plan_point;
     std::shared_ptr<PathSmoother> path_smoother_ptr = std::make_shared<PathSmoother>(150);
     std::shared_ptr<Frenet_plan> lattic_plan_ptr = std::make_shared<Frenet_plan>(DataPool::getInstance()->get_lattic_config(),DataPool::getInstance()->control_cycle);
@@ -59,7 +61,7 @@ private:
 
     int FindPointByTime(LocalTrajectory local_trajectory, double dt);
 
-    std::tuple<LocalTrajectory, LocalTrajectory, LocalTrajectory> GetLineSection(LocalTrajectory m_ref_line, LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, Position m_current_position);
+    std::tuple<LocalTrajectory, LocalTrajectory, LocalTrajectory> GetLineSection(const LocalTrajectory& m_ref_line, const LocalTrajectory& m_left_bound, const LocalTrajectory& m_right_bound, const Position& m_current_position);
 
     geometry_msgs::msg::Quaternion createQuaternionMsgFromYaw(double yaw);
 
@@ -67,8 +69,8 @@ private:
     
     Position GetStartPlanPoint(Position current_position,LocalTrajectory last_local_trajectory,double dt);
 
-    LocalTrajectory get_line_part(LocalTrajectory path, Position m_current_position, bool &IsRecNewLine, int &last_match_point_index);
+    LocalTrajectory get_line_part(const LocalTrajectory& path, const Position& m_current_position, bool is_new_line, int& last_match_point_index);
    
-    LocalTrajectory get_line_part(LocalTrajectory path, Position m_current_position, bool &IsRecNewLine, int &last_match_point_index, int waypoint_number);
+    LocalTrajectory get_line_part(const LocalTrajectory& path, const Position& m_current_position, bool is_new_line, int& last_match_point_index, int waypoint_number);
 
 };

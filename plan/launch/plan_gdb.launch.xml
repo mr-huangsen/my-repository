@@ -3,7 +3,7 @@
     <node pkg="plan" exec="plan_node" name="plan" output="screen"
           launch-prefix="gdb -iex 'set pagination off' -ex run --args" emulate_tty="true">
       <param from="$(find-pkg-share plan)/config/ilqr.yaml"/>
-      <param from="$(find-pkg-share plan)/config/plan.yaml"/>
+      <param name="plan_config" value="$(find-pkg-share plan)/config/plan.yaml"/>
       <param name="use_sim_time" value="true"/>
     </node>
   </group>

@@ -1,4 +1,58 @@
 #include "plan.h"
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace {
+
+double SquaredDistance(const Position& a, const Position& b)
+{
+    const double dx = a.x - b.x;
+    const double dy = a.y - b.y;
+    return dx * dx + dy * dy;
+}
+
+int FindClosestLinePoint(const LocalTrajectory& path, const Position& position,
+                         bool is_new_line, int last_match_index)
+{
+    if (path.empty()) {
+        return -1;
+    }
+
+    std::size_t begin = 0;
+    std::size_t end = path.size();
+    if (!is_new_line && last_match_index >= 0 &&
+        static_cast<std::size_t>(last_match_index) < path.size()) {
+        constexpr std::size_t search_radius = 20;
+        const auto previous = static_cast<std::size_t>(last_match_index);
+        begin = previous > search_radius ? previous - search_radius : 0;
+        end = previous + std::min(search_radius + 1, path.size() - previous);
+    }
+
+    int closest = -1;
+    double min_squared_distance = std::numeric_limits<double>::infinity();
+    const auto search = [&](std::size_t first, std::size_t last) {
+        for (auto i = first; i < last; ++i) {
+            const double distance = SquaredDistance(path[i], position);
+            if (distance < min_squared_distance) {
+                min_squared_distance = distance;
+                closest = static_cast<int>(i);
+            }
+        }
+    };
+    search(begin, end);
+
+    // 局部最优点落在搜索窗口边缘时，车辆可能已超出窗口，重新全局匹配。
+    if (closest < 0 || (begin > 0 && static_cast<std::size_t>(closest) == begin) ||
+        (end < path.size() && static_cast<std::size_t>(closest) == end - 1)) {
+        closest = -1;
+        min_squared_distance = std::numeric_limits<double>::infinity();
+        search(0, path.size());
+    }
+    return closest;
+}
+
+} // namespace
 
 Plan::Plan(rclcpp::Node::SharedPtr nh):nh(nh)
 {    
@@ -37,9 +91,9 @@ void Plan::run()
 
     //获取当前规划所需的路段中心线与边界
     auto line_section = GetLineSection(m_ref_line, m_left_bound, m_right_bound, m_current_position);
-    auto ref_line_section = std::get<0>(line_section);
-    auto left_bound_section = std::get<1>(line_section);
-    auto right_bound_section = std::get<2>(line_section);
+    const auto& ref_line_section = std::get<0>(line_section);
+    const auto& left_bound_section = std::get<1>(line_section);
+    const auto& right_bound_section = std::get<2>(line_section);
     
     // 获取规划的起始点、待拼接轨迹
     start_plan_point = GetStartPlanPoint(m_current_position, last_local_trajectory, DataPool::getInstance()->run_dt);
@@ -220,7 +274,7 @@ void Plan::LocalTrajectoryToTestPath(LocalTrajectory trajectory, Trajectory &tra
     //可视化的路径
  }
   
-Position Plan::GetStartPlanPoint(Position current_position,LocalTrajectory last_local_trajectory,bool IsNewTask,double dt)
+Position Plan::GetStartPlanPoint(Position current_position,LocalTrajectory last_local_trajectory,double dt)
 {
     stitch_trajectory.clear(); 
     // 节点时钟由 use_sim_time 选择时间源，消息时间戳保持微秒。
@@ -311,208 +365,73 @@ int Plan::FindPointByTime(LocalTrajectory local_trajectory, double dt)
     return 0;
 }
 
-std::tuple<LocalTrajectory, LocalTrajectory, LocalTrajectory> Plan::GetLineSection(LocalTrajectory m_ref_line, LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, Position m_current_position)
+std::tuple<LocalTrajectory, LocalTrajectory, LocalTrajectory> Plan::GetLineSection(
+    const LocalTrajectory& m_ref_line, const LocalTrajectory& m_left_bound,
+    const LocalTrajectory& m_right_bound, const Position& m_current_position)
 {
-    //获取靠近当前的路径点前20米、后10米的中心线及道路边界
-    //根据当前车辆位置，获取合适的路径切片
-    auto ref_line_section = get_line_part(m_ref_line,m_current_position,DataPool::getInstance()->is_new_road_info, last_ref_line_match_point_index,point_number);
-    auto left_bound_section = get_line_part(m_left_bound,m_current_position,DataPool::getInstance()->is_new_road_info, last_left_bound_match_point_index,point_number); 
-    auto right_bound_section = get_line_part(m_right_bound,m_current_position,DataPool::getInstance()->is_new_road_info, last_right_bound_match_point_index,point_number);        
-    return std::make_tuple(ref_line_section, left_bound_section, right_bound_section);
+    // 根据当前车辆位置，分别截取参考线及左右边界，优先保留前方路径点。
+    auto* pool = DataPool::getInstance();
+    const bool is_new_line = pool->is_new_road_info;
+    auto ref_line_section = get_line_part(m_ref_line, m_current_position, is_new_line,
+                                          last_ref_line_match_point_index, point_number);
+    auto left_bound_section = get_line_part(m_left_bound, m_current_position, is_new_line,
+                                            last_left_bound_match_point_index, point_number);
+    auto right_bound_section = get_line_part(m_right_bound, m_current_position, is_new_line,
+                                             last_right_bound_match_point_index, point_number);
+    pool->is_new_road_info = false;
+    return std::make_tuple(std::move(ref_line_section), std::move(left_bound_section),
+                           std::move(right_bound_section));
 }
 
-LocalTrajectory Plan::get_line_part(LocalTrajectory path, Position m_current_position,bool &IsRecNewLine, int &last_match_point_index, int waypoint_number){
-    
-    double min_distance = 1e6;
-    double dx,dy,distance,last_distance;
-    float distance_forward = DataPool::getInstance()->distance_forward;
-    float distance_back = DataPool::getInstance()->distance_back;
-    int index,increas_number;
-    //暂时不考虑倒车、后退
-    if(IsRecNewLine)
-    {        
-        for(int i = 0; i<path.size();i++)
-        {            
-            dx = path[i].x - m_current_position.x;
-            dy = path[i].y - m_current_position.y;
-            distance = std::hypot(dx,dy);
-            if(distance < min_distance)
-            {
-                min_distance = distance;
-                index = i;
-            }
-            if(last_distance < distance)
-            {
-                increas_number += 1; 
-            }
-            else
-            {
-                increas_number = 0;
-            }
-            if(increas_number > 50)
-            {
-                break;
-            }
-            last_distance = distance;
-        }        
-        // IsRecNewLine = false;
+LocalTrajectory Plan::get_line_part(const LocalTrajectory& path, const Position& m_current_position,
+                                    bool is_new_line, int& last_match_point_index, int waypoint_number)
+{
+    if (waypoint_number <= 0) {
+        last_match_point_index = -1;
+        return {};
     }
-    else
-    {
-        index = last_match_point_index;
-        for(int i = index-20; i<index+20;i++)
-        {
-            if(i < 0)
-            {
-                i = 0;
-            }
-            if(i > path.size()-1)
-            {                
-                break;
-            }
-            dx = path[i].x - m_current_position.x;
-            dy = path[i].y - m_current_position.y;
-            distance = std::hypot(dx,dy);
-            if(distance < min_distance)
-            {
-                min_distance = distance;
-                index = i;
-            }
-        }        
+    last_match_point_index = FindClosestLinePoint(path, m_current_position, is_new_line,
+                                                 last_match_point_index);
+    if (last_match_point_index < 0) {
+        return {};
     }
-    last_match_point_index = index;   
-    //从index开始，往前取100个点，往后取50个点
-    int forword_point_number = static_cast<int> (2 * waypoint_number / 3);
-    int back_point_number = waypoint_number - forword_point_number;
 
-    if(path.size() < waypoint_number)
-    {
-        LOG_WARN(" path point number is smaller than {} !", waypoint_number);
-        return path;
-    }
-    LocalTrajectory result_path;
-    
-
-    if(index <  back_point_number)
-    {
-        std::copy(path.begin(), path.begin() + waypoint_number, std::back_inserter(result_path));
-    }else if(index > path.size() - forword_point_number)
-    {
-        std::copy(path.begin() + path.size() - waypoint_number, path.begin() + path.size(), std::back_inserter(result_path));
-    }else
-    {
-        std::copy(path.begin() + index - back_point_number, path.begin() + index + forword_point_number, std::back_inserter(result_path));
-    }   
-    if(result_path.size() != waypoint_number)
-    {
-        LOG_INFO("result_path.size: {}", result_path.size());
-        throw std::invalid_argument("path point number is error");
-    }
-    return result_path;
-
+    const auto count = std::min(path.size(), static_cast<std::size_t>(waypoint_number));
+    // 保持约 2/3 前向、1/3 后向的点数分配；少量点时也包含匹配点。
+    const auto backward_count = std::min(count - count * 2 / 3, count - 1);
+    const auto index = static_cast<std::size_t>(last_match_point_index);
+    const auto start = std::min(index > backward_count ? index - backward_count : 0,
+                                path.size() - count);
+    return LocalTrajectory(path.begin() + start, path.begin() + start + count);
 }
 
-LocalTrajectory Plan::get_line_part(LocalTrajectory path, Position m_current_position,bool &IsRecNewLine, int &last_match_point_index){
-    
-    double min_distance = 1e6;
-    double dx,dy,distance,last_distance;
-    float distance_forward = DataPool::getInstance()->distance_forward;
-    float distance_back = DataPool::getInstance()->distance_back;
-    int index,increas_number;
-    //暂时不考虑倒车、后退
-    if(IsRecNewLine)
-    {        
-        for(int i = 0; i<path.size();i++)
-        {            
-            dx = path[i].x - m_current_position.x;
-            dy = path[i].y - m_current_position.y;
-            distance = std::hypot(dx,dy);
-            if(distance < min_distance)
-            {
-                min_distance = distance;
-                index = i;
-            }
-            if(last_distance < distance)
-            {
-                increas_number += 1; 
-            }
-            else
-            {
-                increas_number = 0;
-            }
-            if(increas_number > 50)
-            {
-                break;
-            }
-            last_distance = distance;
-        }        
-        // IsRecNewLine = false;
+LocalTrajectory Plan::get_line_part(const LocalTrajectory& path, const Position& m_current_position,
+                                    bool is_new_line, int& last_match_point_index)
+{
+    last_match_point_index = FindClosestLinePoint(path, m_current_position, is_new_line,
+                                                 last_match_point_index);
+    if (last_match_point_index < 0) {
+        return {};
     }
-    else
-    {
-        index = last_match_point_index;
-        for(int i = index-20; i<index+20;i++)
-        {
-            if(i < 0)
-            {
-                i = 0;
-            }
-            if(i > path.size()-1)
-            {                
-                break;
-            }
-            dx = path[i].x - m_current_position.x;
-            dy = path[i].y - m_current_position.y;
-            distance = std::hypot(dx,dy);
-            if(distance < min_distance)
-            {
-                min_distance = distance;
-                index = i;
-            }
-        }        
-    }
-    last_match_point_index = index;   
-    
-    //从index开始，往前取30米，往后取15米    
-    int start_index;
-    for(int i = index;i>=0;i--)
-    {
-        if(i == 0)
-        {
-            start_index = i;
-            break;
-        }
-        dx = path[i].x - path[index].x;
-        dy = path[i].y - path[index].y;
-        distance = std::hypot(dx,dy);
-        if(distance >= distance_back)
-        {            
-            start_index = i;
-            break;
-        }
-    }    
-    int end_index;
-    for(int i = index;i<path.size();i++)
-    {
-        if(i == (path.size()-1))
-        {
-            end_index = i;
-            break;
-        }
-        dx = path[i].x - path[index].x;
-        dy = path[i].y - path[index].y;
-        distance = std::hypot(dx,dy);
-        if(distance >= distance_forward)
-        {            
-            end_index = i;
-            break;
-        }
-    }
-    LocalTrajectory result_path;
-    std::copy(path.begin()+start_index, path.begin() + end_index + 1, std::back_inserter(result_path));
-    
-    return result_path;
 
+    const auto* pool = DataPool::getInstance();
+    const auto index = static_cast<std::size_t>(last_match_point_index);
+    auto start = index;
+    auto end = index;
+    // 保留原有语义：距离是到匹配点的直线距离，不是路径累计弧长。
+    if (pool->distance_back > 0.0) {
+        const double limit = pool->distance_back * pool->distance_back;
+        while (start > 0 && SquaredDistance(path[start], path[index]) < limit) {
+            --start;
+        }
+    }
+    if (pool->distance_forward > 0.0) {
+        const double limit = pool->distance_forward * pool->distance_forward;
+        while (end + 1 < path.size() && SquaredDistance(path[end], path[index]) < limit) {
+            ++end;
+        }
+    }
+    return LocalTrajectory(path.begin() + start, path.begin() + end + 1);
 }
 
 void Plan::CalcYawAndKappa(LocalTrajectory &local_trajectory)

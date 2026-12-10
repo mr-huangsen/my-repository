@@ -1,7 +1,17 @@
-/**:
-  ros__parameters:
+plan:
+  algorithm:
     plan_type: 1
-    #lattic
+    L: 1.5114    #车辆轴距
+    l: 2.111     #车辆长度
+    w: 1.400     #车辆宽度
+    h: 0.784     #车辆高度
+    #控制周期 
+    control_cycle: 0.02
+    #refer_line
+    sample_point_number: 150
+    distance_forward: 20.0
+    distance_back: 10.0
+  lattic:
     sample_type: 0            #采样类型 0-空间采样,1-时间采样
     MAX_SPEED: 12.5           #; // 采样路径的最大速度 
     MAX_SPEED_LAT: 100.0      #; // 采样路径的最大横向角速度 
@@ -29,9 +39,4 @@
     KCAC: 0.0                 #;向心加速度权重
     KEFF: 2.0                 #;效率权重（纵向加速度极值权重）
 
-    #控制周期 
-    control_cycle: 0.02
-    #refer_line
-    sample_point_number: 150
-    distance_forward: 20.0
-    distance_back: 10.0
+    

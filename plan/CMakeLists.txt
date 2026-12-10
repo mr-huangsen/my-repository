@@ -17,6 +17,7 @@ find_package(ament_index_cpp REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(spdlog REQUIRED)
 find_package(Threads REQUIRED)
+find_package(yaml-cpp REQUIRED)
 
 set(OSQP_LIBRARIES "/usr/local/lib/libosqp.so")
 
@@ -68,7 +69,7 @@ add_library(plan_lib STATIC
 )
 target_include_directories(plan_lib PUBLIC include ${EIGEN3_INCLUDE_DIRS})
 ament_target_dependencies(plan_lib ${PLAN_DEPENDENCIES})
-target_link_libraries(plan_lib lattic_plan ilqr_plan tf2::tf2 spdlog::spdlog)
+target_link_libraries(plan_lib lattic_plan ilqr_plan tf2::tf2 spdlog::spdlog yaml-cpp::yaml-cpp)
 
 add_executable(plan_node src/main.cpp)
 target_compile_definitions(plan_node PRIVATE
