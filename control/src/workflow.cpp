@@ -260,71 +260,11 @@ void Workflow::timerCallback()
         }else{
             relay_control.data = "stop";
             control_result.turnlight = 0;
-        }
+        }       
 
-        if((nh->now() - DataPool::getInstance()->turnlight_command_receive_time).seconds() < 0.2)
-        {
-            if((control_result.angle > 3.0 && 2 == DataPool::getInstance()->turnligth_command_by_decision) || (control_result.angle < -3.0 && 1 == DataPool::getInstance()->turnligth_command_by_decision))
-            {
-                LOG_WARN(" control angle and turnlight command mismatch !!!!, use control angle to control turnlight");
-            }
-            else
-            {
-                if(1 == DataPool::getInstance()->turnligth_command_by_decision)
-                {
-                    relay_control.data = "turn_left";
-                    control_result.turnlight = 1;  
-                }else if(2 == DataPool::getInstance()->turnligth_command_by_decision)
-                {
-                    relay_control.data = "turn_right";
-                    control_result.turnlight = 2;
-                }
-            }
-            
-        }
+        auto temp_status = DataPool::getInstance()->get_control_status();        
 
-        if(last_relay_cmd != relay_control.data)
-        {
-            if((nh->now()-relay_cmd_change_timestamp).seconds()<1.0)
-            {
-                relay_control.data = last_relay_cmd;                
-            }else
-            {
-                last_relay_cmd = relay_control.data;
-                relay_cmd_change_timestamp = nh->now();
-            }
-        }else
-        {
-            last_relay_cmd = relay_control.data;
-        }
-
-        if(last_turn_light != control_result.turnlight)
-        {
-            if((nh->now()-turnlight_cmd_change_timestamp).seconds()<1.0)
-            {
-                control_result.turnlight = last_turn_light;
-            }else
-            {
-                last_turn_light = control_result.turnlight;
-                turnlight_cmd_change_timestamp = nh->now();
-            }
-        }else
-        {
-            last_turn_light = control_result.turnlight;
-        }
-
-        auto temp_status = DataPool::getInstance()->get_control_status();
-        std_msgs::msg::String stop_relay_control;
-        stop_relay_control.data = "stop";
-        if(DataPool::getInstance()->chassis_status.vcu_mode != 2)
-        {
-            relay_control_pub->publish(stop_relay_control);
-        }else
-        {
-            relay_control_pub->publish(relay_control);
-        }
-
-        if(1 == DataPool::getInstance()->get_control_status()->solution)
+        if(1 == temp_status->solution)
         {
             control_result.speed = 0.0;
             control_result.angle = 0.0;
