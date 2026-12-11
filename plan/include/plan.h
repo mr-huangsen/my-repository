@@ -5,7 +5,7 @@
 #include <tf2/LinearMath/Quaternion.h>
 #include <nav_msgs/msg/path.hpp>
 #include "datapool.h"
-#include "lattic_plan/Frenet_path.hpp"
+#include "lattic_plan/lattic_plan.hpp"
 #include "common/path_smoother.h"
 #include <chrono>
 #include <ctime>

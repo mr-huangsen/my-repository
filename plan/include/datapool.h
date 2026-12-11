@@ -79,6 +79,7 @@ public:
 
         int sample_point_number;
         double control_cycle;
+        double obstacle_static_speed_threshold;
         CIlqrConfig cilqr_config;
         LatticConfig lattic_config;
         Location local_point;

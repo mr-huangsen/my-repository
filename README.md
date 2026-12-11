@@ -69,8 +69,6 @@ flowchart LR
 
 求解器使用 **OSQP 0.6 系列 C API**，当前环境版本为 0.6.3。`control` 通过 CMake 查找 `osqp/osqp.h` 和 `libosqp`；`plan/CMakeLists.txt` 当前将库路径写为 `/usr/local/lib/libosqp.so`，安装在其他目录时需调整。
 
-`control/package.xml` 仍声明了 `vcu_msgs`，但当前 CMake 和源码未直接使用它；自动解析依赖时需留意这一历史声明。
-
 ## 编译
 
 ```bash
@@ -172,6 +170,10 @@ python3 sim_examples/publish_road.py --ros-args -p publish_clock:=false
 
 控制端的速度和横摆角速度来自 `/odom`，前轮转角来自 `/iccp_status.current_angle`。定位、参考线和道路边界需使用一致的坐标系；当前数据接收流程不会自动做 TF 坐标转换。
 
+`ObstacleBox` 的 `velocity`、`acceleration` 为 `geometry_msgs/Vector3`，分别表示包围盒中心的线速度（m/s）和线加速度（m/s²），与数组头部的坐标系一致，当前接收端要求为 `map`。数据池保留 ID、观测时间和两个运动向量，按三维合速度 `hypot(vx, vy, vz)` 分类：大于 `algorithm.obstacle_static_speed_threshold` 时为 `dynamic_obs`，否则为 `static_obs`；默认阈值为 0.1 m/s。含 NaN/Inf 运动数据的障碍物会被跳过。
+
+发布端需填充新增字段；现有 `publish_road.py` 尚未估计障碍物运动，未填写时速度、加速度默认为零，归为静态。修改消息后需重新构建 `igv_msgs` 及其使用方，并重启相关进程。
+
 ### 输出
 
 | 话题 | 类型 | 发布方 | 用途 |
@@ -238,13 +240,45 @@ plan:
 
 - `algorithm.plan_type`：`1` 为 Lattice，`2` 为 CILQR。
 - `algorithm.sample_point_number`：参考线及道路边界的切片点数。
-- `lattic.sample_type`：Lattice 的 `0` 为空间采样，`1` 为时间采样。
+- `lattic.sample_type`：`0` 为横纵向终点对齐的空间采样，`1` 为独立空间采样后组合，`2` 为时间域采样。
 - `control_alg_type`：`0` 为 LQR，`1` 为 MPC，`2` 为纯跟踪。
 - `by_time`：`true` 按轨迹时间匹配，`false` 按距离匹配。
 - `torque_rpm_mode`：`0` 为扭矩模式，`1` 为速度模式。
 - `Hp`、`Hu`：MPC 预测视界与控制视界；Q/R 数组需符合构造函数中的尺寸检查。
 
 数据池会在启动时逐项打印已读取参数，控制端也会打印完整的 Q/R 数组。参数在构造函数中读取，修改运行参数后需重启相应节点才能更新内部配置。YAML 中存在的字段不一定都被当前 C++ 流程使用，具体以 `declare_parameter` 和后续引用为准；例如规划定时器当前直接使用 `run_dt=0.1`。
+
+### 空间采样并行化
+
+`SpatialDomainSamplingPaths` 使用 TBB 线程池，按“横向偏移 × 目标速度”分组并行生成候选轨迹；每组独占输出容器，完成后按原始采样顺序汇入优先队列。线程数量由 TBB 根据可用 CPU 和调度限制管理，采样范围、代价公式及同代价候选的出队顺序保持不变。
+
+串行参考版本的回归测试覆盖轨迹数据、多项式系数、代价、出队顺序以及空候选和非整步长采样。构建并运行：
+
+```bash
+colcon build --packages-select plan --cmake-args -DBUILD_TESTING=ON
+ctest --test-dir build/plan -R spatial_sampling_equivalence --output-on-failure
+build/plan/spatial_sampling_test --benchmark
+```
+
+基准输出是该采样函数的耗时，不包含全局坐标转换、碰撞检查等后续规划步骤；实际加速比随采样规模、构建优化选项和可用 CPU 变化。
+
+`SpatialDomainSamplingPaths(..., s0, stop_s_end, true)` 可生成停车候选。`stop_s_end` 是参考线上的绝对 Frenet s；停车模式只返回 `TrajectoryType::Stop`，沿用横向偏移和时长采样，纵向使用五次多项式约束终点位置、零速度和零加速度。插值会保留准确的零速终点和末段时间间隔，后续仍由路径检查筛选速度、加速度、曲率及碰撞约束。
+
+目标在车后、已到目标但仍在运动，或所采样时长会导致轨迹倒退时，不生成相应停车候选；已在目标处停稳时生成保持轨迹。默认 `is_stop=false`，当前上层 `path_sample` 仍按默认巡航调用，停车条件和停车点需由调用方传入。
+
+### 静态与动态障碍物碰撞检测
+
+`lattic_plan.cpp` 的 `check_collision` 对静态障碍物保留“寻找轨迹上距离障碍物中心最近的点，再进行 OBB 相交检测”的流程。未知类型也使用这一流程。
+
+动态障碍物采用离散 SLT（s-l-t）检测：在每个轨迹采样时刻，使用 `p(t)=p_observed+v*(t_trajectory_start-t_observed+t_relative)` 预测其 XY 位置，保持朝向和尺寸不变，不使用加速度。自车及预测障碍物的矩形轮廓投影到同一条本轮参考线，s、l 两个区间都重叠时判为碰撞。参考线和矩形边缘均以 0.2 m 间距采样，端部沿切线外推；外接圆分离时直接排除，减少投影开销。车身尺寸沿用静态检测的 2.2 m × 1.8 m。
+
+普通与停车轨迹的插值均保留实际相对时间。`generate_target_course` 在原有采样中填充 `smooth_path` 的 x/y/s，参考线随后以常量引用经 `run → frenet_optimal_planning → get_optimal_path → check_collision` 传递，碰撞检查不再重新生成参考线；主规划流程同时传入规划起点的时间。直接调用 `check_collision` 检查动态障碍物时，也需传入含 x/y/s 的参考线。可选的轨迹起始时间及障碍物观测时间单位均为微秒；缺少时间基准时，障碍物位置按轨迹起始时刻解释。
+
+当前检测针对采样时刻的 SL 包络，尚未实现采样间隔内的连续扫掠碰撞检查。回归测试覆盖静态 OBB、同位置不同时刻经过、横穿、观测延迟、旋转轮廓、弯曲参考线和选路调用链：
+
+```bash
+ctest --test-dir build/plan -R collision_check_slt --output-on-failure
+```
 
 ## 日志与排查
 
@@ -281,4 +315,4 @@ rviz2 -d src/plan/rviz2/plan.rviz
 - `/local_costmap` 已被数据池接收，但当前主规划流程尚未将其用于栅格碰撞检查；仿真脚本也不生成该地图。
 - 参考线回调会读取前两个点来向起点后方补点，外部参考线输入需至少包含两个点。
 - 控制端部分轨迹异常检查目前只记录 `path_check` 和日志，仍返回通过；状态告警并不全部代表轨迹已被拒绝。
-- `plan_test_node` 是独立测试数据源，原始道路话题使用 `/planning_component/*`，直接配合当前规划节点运行时需重映射到 `/road_info/*`。`control/launch/test_node.launch.xml` 仍引用已删除的 `test_node`，当前不可用。
+

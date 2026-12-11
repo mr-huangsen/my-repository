@@ -21,6 +21,7 @@
   <depend>ament_index_python</depend>
   <depend>spdlog</depend>
   <depend>yaml-cpp</depend>
+  <depend>libtbb-dev</depend>
   <depend>launch</depend>
   <depend>launch_ros</depend>
 

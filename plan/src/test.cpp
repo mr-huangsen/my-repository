@@ -64,9 +64,9 @@ int main(int argc, char **argv)
 
     // 创建一个发布者（Publisher）发布到 "chatter" 话题，消息类型为 std_msgs/String
     auto odom_pub = nh->create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
-    auto ref_line_pub = nh->create_publisher<nav_msgs::msg::Path>("/planning_component/niit_routing_reference_line", 10);
-    auto left_bound_pub = nh->create_publisher<nav_msgs::msg::Path>("/planning_component/left_bound", 10);
-    auto right_bound_pub = nh->create_publisher<nav_msgs::msg::Path>("/planning_component/right_bound", 10);
+    auto ref_line_pub = nh->create_publisher<nav_msgs::msg::Path>("/road_info/reference_line", 10);
+    auto left_bound_pub = nh->create_publisher<nav_msgs::msg::Path>("/road_info/left_bound", 10);
+    auto right_bound_pub = nh->create_publisher<nav_msgs::msg::Path>("/road_info/right_bound", 10);
     auto location_pub = nh->create_publisher<igv_msgs::msg::Location>("/localization", 10);
     auto trajectory_path_sub = nh->create_subscription<igv_msgs::msg::LocalTrajectory>("/trajectory_path", 10, &receive_trajectory_path);
     nav_msgs::msg::Odometry temp_odom;

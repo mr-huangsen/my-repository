@@ -17,6 +17,7 @@ find_package(ament_index_cpp REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(spdlog REQUIRED)
 find_package(Threads REQUIRED)
+find_package(TBB REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 set(OSQP_LIBRARIES "/usr/local/lib/libosqp.so")
@@ -49,11 +50,11 @@ ament_target_dependencies(common ${PLAN_DEPENDENCIES})
 target_link_libraries(common spdlog::spdlog Threads::Threads ${OSQP_LIBRARIES})
 
 add_library(lattic_plan STATIC
-  plan_type_src/lattic_plan/Frenet_path.cpp
+  plan_type_src/lattic_plan/lattic_plan.cpp
 )
 target_include_directories(lattic_plan PUBLIC include ${EIGEN3_INCLUDE_DIRS})
 ament_target_dependencies(lattic_plan ${PLAN_DEPENDENCIES})
-target_link_libraries(lattic_plan common)
+target_link_libraries(lattic_plan common TBB::tbb)
 
 add_library(ilqr_plan STATIC
   plan_type_src/ilqr/utils.cpp
@@ -98,5 +99,31 @@ install(TARGETS
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(spatial_sampling_test test/spatial_sampling_test.cpp)
+  target_link_libraries(spatial_sampling_test lattic_plan)
+  add_test(NAME spatial_sampling_equivalence COMMAND spatial_sampling_test)
+  set_tests_properties(spatial_sampling_equivalence PROPERTIES TIMEOUT 120)
+  add_executable(collision_check_test test/collision_check_test.cpp)
+  target_link_libraries(collision_check_test lattic_plan)
+  add_test(NAME collision_check_slt COMMAND collision_check_test)
+  set_tests_properties(collision_check_slt PROPERTIES TIMEOUT 120)
+  add_executable(obstacle_motion_test test/obstacle_motion_test.cpp)
+  target_link_libraries(obstacle_motion_test plan_lib)
+  add_test(NAME obstacle_motion_classification
+    COMMAND obstacle_motion_test 0.1 --ros-args
+      -p plan_config:=${CMAKE_CURRENT_SOURCE_DIR}/config/plan.yaml
+      -p algorithm.obstacle_static_speed_threshold:=0.1)
+  add_test(NAME obstacle_motion_threshold_override
+    COMMAND obstacle_motion_test 0.25 --ros-args
+      -p plan_config:=${CMAKE_CURRENT_SOURCE_DIR}/config/plan.yaml
+      -p algorithm.obstacle_static_speed_threshold:=0.25)
+  set_tests_properties(obstacle_motion_classification PROPERTIES TIMEOUT 30
+    ENVIRONMENT "ROS_DOMAIN_ID=186;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ros_logs")
+  set_tests_properties(obstacle_motion_threshold_override PROPERTIES TIMEOUT 30
+    ENVIRONMENT "ROS_DOMAIN_ID=187;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ros_logs")
+endif()
 
 ament_package()

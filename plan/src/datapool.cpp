@@ -47,6 +47,12 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
     LOG_INFO("algorithm.sample_point_number = {}", sample_point_number);
     control_cycle = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "control_cycle", 0.02);
     LOG_INFO("algorithm.control_cycle = {}", control_cycle);
+    obstacle_static_speed_threshold = DeclarePlanParameter<double>(
+        nh, algorithm, "algorithm", "obstacle_static_speed_threshold", 0.1);
+    LOG_INFO("algorithm.obstacle_static_speed_threshold = {}", obstacle_static_speed_threshold);
+    if (!std::isfinite(obstacle_static_speed_threshold) || obstacle_static_speed_threshold < 0.0) {
+        throw std::invalid_argument("algorithm.obstacle_static_speed_threshold must be finite and nonnegative");
+    }
     //lattic
     lattic_config.sample_type = DeclarePlanParameter<int>(nh, lattic, "lattic", "sample_type", 0);
     LOG_INFO("lattic.sample_type = {}", lattic_config.sample_type);
@@ -289,9 +295,13 @@ void DataPool::receive_obstacle_boxes(const igv_msgs::msg::ObstacleBoxArray::Con
         const auto& p = box.pose.position;
         const auto& q = box.pose.orientation;
         const auto& size = box.size;
+        const auto& velocity = box.velocity;
+        const auto& acceleration = box.acceleration;
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
             !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w) ||
             !std::isfinite(size.x) || !std::isfinite(size.y) || !std::isfinite(size.z) ||
+            !std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z) ||
+            !std::isfinite(acceleration.x) || !std::isfinite(acceleration.y) || !std::isfinite(acceleration.z) ||
             size.x <= 0.0 || size.y <= 0.0 || size.z <= 0.0) {
             LOG_WARN("忽略无效障碍物 box: {}", box.id);
             continue;
@@ -307,7 +317,17 @@ void DataPool::receive_obstacle_boxes(const igv_msgs::msg::ObstacleBoxArray::Con
         const double c = std::cos(yaw), s = std::sin(yaw);
         const double half_sizes[] = {size.x / 2, size.y / 2, size.z / 2};
         Obstacle obstacle{};
+        obstacle.id = box.id;
+        const std::int64_t observation_ns = static_cast<std::int64_t>(msg->header.stamp.sec) * 1'000'000'000 +
+                                            msg->header.stamp.nanosec;
+        if (observation_ns >= 0) {
+            obstacle.observation_time = static_cast<std::uint64_t>(observation_ns / 1000);
+        }
         obstacle.obs_status = untreated;
+        obstacle.velocity = Eigen::Vector3d(velocity.x, velocity.y, velocity.z);
+        obstacle.acceleration = Eigen::Vector3d(acceleration.x, acceleration.y, acceleration.z);
+        const double speed = std::hypot(velocity.x, velocity.y, velocity.z);
+        obstacle.type = speed > obstacle_static_speed_threshold ? dynamic_obs : static_obs;
         obstacle.center.x = p.x;
         obstacle.center.y = p.y;
         obstacle.center.z = p.z;

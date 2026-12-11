@@ -7,13 +7,14 @@ plan:
     h: 0.784     #车辆高度
     #控制周期 
     control_cycle: 0.02
+    obstacle_static_speed_threshold: 0.1 # 动静态分类的合速度阈值，m/s；大于阈值为动态
     #refer_line
     sample_point_number: 150
     distance_forward: 20.0
     distance_back: 10.0
   lattic:
-    sample_type: 0            #采样类型 0-空间采样,1-时间采样
-    MAX_SPEED: 12.5           #; // 采样路径的最大速度 
+    sample_type: 0            #采样类型 0-空间采样,1-空间独立之后在组合,2-时间采样
+    MAX_SPEED: 3.0           #; // 采样路径的最大速度 
     MAX_SPEED_LAT: 100.0      #; // 采样路径的最大横向角速度 
     MAX_ACCEL: 10.0           #;  // 采样路径的最大加速度 
     MAX_CURVATURE: 4.0        #;  // 采样路径的最大曲率 

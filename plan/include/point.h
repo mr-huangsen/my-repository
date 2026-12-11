@@ -1,6 +1,10 @@
 #pragma once
 #include <vector>
 #include <cstdint>
+#include <string>
+#include <optional>
+#include <Eigen/Dense>
+
 class VehicleParam{
     public:
     double l; //长
@@ -91,25 +95,26 @@ enum ObsStatus{
     unknown             //未知
 
 };
+enum ObsType{
+    static_obs = 0,     //静态障碍物
+    dynamic_obs,        //动态障碍物
+    unknown_obs         //未知障碍物
 
-    class Obstacle{
-        public:
-                ObsStatus obs_status;   //  障碍物处理状态
-                FrenetPathPoint center; // 中心点
-                FrenetPathPoint halfExtents; // 半边长   x:长 y：宽
-                float rotation; // 旋转角度，弧度                      
-                std::vector<FrenetPathPoint> collision_box;
-        };
+};
 
-// class FrenetPath{
-
-// public:    
-//     std::vector<FrenetPathPoint> waypoint;
-//     int size = 0; 
-//     double max_speed;
-//     double max_acc;
-//     double max_curvature;
-// };
+class Obstacle{
+public:
+        std::string id; // 障碍物id
+        std::optional<std::uint64_t> observation_time; // 观测时间，ROS 时钟，微秒
+        ObsType type = unknown_obs; // 障碍物类型
+        ObsStatus obs_status = untreated;   //  障碍物处理状态
+        FrenetPathPoint center; // 中心点
+        FrenetPathPoint halfExtents; // 半边长   x:长 y：宽
+        float rotation; // 旋转角度，弧度                      
+        std::vector<FrenetPathPoint> collision_box;
+        Eigen::Vector3d velocity = Eigen::Vector3d::Zero(); // 障碍物速度，map，m/s
+        Eigen::Vector3d acceleration = Eigen::Vector3d::Zero(); // 障碍物加速度，map，m/s^2
+};
 
 typedef std::vector<FrenetPathPoint> LocalTrajectory;
 typedef FrenetPathPoint Position;

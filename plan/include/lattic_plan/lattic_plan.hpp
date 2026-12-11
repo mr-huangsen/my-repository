@@ -14,7 +14,7 @@
 #include <rclcpp/rclcpp.hpp>
 using namespace Eigen;
 
-enum SampleType{
+enum TrajectoryType{
     Cruise = 0,
     Stop,
     Follow,
@@ -100,7 +100,7 @@ public:
     VectorXd v;
     VectorXd a;    
     
-    SampleType sample_type;
+    TrajectoryType trajectory_type;
 
     quintic_polynomial lat_line, lon_line_5;
     quartic_polynomial lon_line_4;
@@ -158,35 +158,37 @@ public:
 
     std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> path_sample(Position start_point);
 
-    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> calc_frenet_paths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0);
+    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> TimeDomainSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0);
 
-    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> generate_frenet_paths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0);
+    // is_stop 为真时只生成停车轨迹，stop_s_end 是参考线上的绝对 Frenet s。
+    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0, double stop_s_end = 0.0, bool is_stop = false);
 
-    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> generate_frenet_paths_2(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0);
+    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> SpatialDomainIndependentSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0);
 
     bool calc_global_paths(Frenet_path &, Spline2D &);
     
-    bool check_collision(Frenet_path& fp, ObstacleGroup obstacle_group);
+    bool check_collision(const Frenet_path& fp, const ObstacleGroup& obstacle_group,
+                         const LocalTrajectory& reference_line = {},
+                         std::optional<std::uint64_t> trajectory_start_time = std::nullopt);
 
-    bool check_paths(Frenet_path &fp, LocalTrajectory left_bound, 
-    LocalTrajectory right_bound, ObstacleGroup obstacle_group);
+    bool check_paths(Frenet_path& fp, const LocalTrajectory& left_bound,
+                     const LocalTrajectory& right_bound, const ObstacleGroup& obstacle_group,
+                     const LocalTrajectory& reference_line = {},
+                     std::optional<std::uint64_t> trajectory_start_time = std::nullopt);
 
-    LocalTrajectory frenet_optimal_planning(Spline2D &csp, Position start_point, LocalTrajectory left_bound, LocalTrajectory right_bound, ObstacleGroup obstacle_group);
+    LocalTrajectory frenet_optimal_planning(Spline2D &csp, Position start_point, LocalTrajectory left_bound,
+                                          LocalTrajectory right_bound, ObstacleGroup obstacle_group,
+                                          const LocalTrajectory& reference_line);
 
     std::tuple<std::vector<double>, std::vector<double>, std::vector<double>, std::vector<double>, Spline2D>
     generate_target_course(std::vector<double>&, std::vector<double>&);
 
-    /// calculate from x,y,theta to frenet s,d
-    int ClosestWaypoint(double x, double y, const std::vector<double> &maps_x, const std::vector<double> &maps_y);
-    
-    int NextWaypoint(double x, double y, double theta, const std::vector<double> &maps_x, const std::vector<double> &maps_y);
-    std::pair<double, double> getFrenet(double x, double y, double theta, const std::vector<double> &maps_x, const std::vector<double> &maps_y);
-
     LocalTrajectory run(FrenetPathPoint s_p,LocalTrajectory ref_line,LocalTrajectory left_bound, 
     LocalTrajectory right_bound, ObstacleGroup obstacle_group);
 
-    Frenet_path get_optimal_path(std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> fplist, Spline2D csp,
-    LocalTrajectory left_bound, LocalTrajectory right_bound, ObstacleGroup obstacle_group);
+    Frenet_path get_optimal_path(std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> fplist, Spline2D& csp,
+    LocalTrajectory left_bound, LocalTrajectory right_bound, ObstacleGroup obstacle_group,
+    const LocalTrajectory& reference_line, std::optional<std::uint64_t> trajectory_start_time = std::nullopt);
 
     std::shared_ptr<OBBType> obb_check = std::make_shared<OBBType>();
 
