@@ -148,7 +148,9 @@ python3 sim_examples/publish_road.py
 python3 sim_examples/publish_road.py --ros-args -p publish_clock:=false
 ```
 
-障碍物消息只包含 box 碰撞体，默认包括路缘等实体箱体；非 box 几何不会出现在该快照中。`/vehicle/acceleration` 为 `map` 坐标系的线加速度，仅 `accel.linear` 有效，目前 `plan`、`control` 数据池均未订阅该话题。
+障碍物消息只包含 box 碰撞体，默认包括路缘等实体箱体。非 box 几何不会出现在该快照中。
+
+`plan` 数据池将 `/vehicle/acceleration` 的 `accel.linear` 三轴分量写入 `currect_position.ax`、`ay`、`az`，单位为 m/s²。加速度或定位航向更新时，按 `a = ax * cos(yaw) + ay * sin(yaw)` 计算沿车头方向的有符号纵向加速度。坐标系不是 `map` 或分量含 NaN、Inf 的消息会被忽略。
 
 ## ROS 话题接口
 
@@ -158,6 +160,7 @@ python3 sim_examples/publish_road.py --ros-args -p publish_clock:=false
 | --- | --- | --- | --- |
 | `/localization` | `igv_msgs/msg/Location` | plan、control | 位置、姿态及定位状态 |
 | `/odom` | `nav_msgs/msg/Odometry` | plan、control | 纵向速度与横摆角速度 |
+| `/vehicle/acceleration` | `geometry_msgs/msg/AccelStamped` | plan | `map` 系下重力补偿后的线加速度 |
 | `/road_info/reference_line` | `nav_msgs/msg/Path` | plan | 道路参考线 |
 | `/road_info/left_bound` | `nav_msgs/msg/Path` | plan | 左边界 |
 | `/road_info/right_bound` | `nav_msgs/msg/Path` | plan | 右边界 |
@@ -250,6 +253,8 @@ plan:
 
 ### 空间采样并行化
 
+`path_sample` 的三种采样方式都用起点的 Frenet 纵向加速度 `s_dd` 作为纵向多项式的初始加速度。以车辆状态起步时，`s_dd` 由实测的 `ax/ay` 转换得到。拼接上一帧轨迹时，使用拼接点的切向加速度 `a` 和法向加速度 `v²·cur` 还原 `ax/ay`，再投影到本帧参考线。纵向终点加速度仍为零。
+
 `SpatialDomainSamplingPaths` 使用 TBB 线程池，按“横向偏移 × 目标速度”分组并行生成候选轨迹；每组独占输出容器，完成后按原始采样顺序汇入优先队列。线程数量由 TBB 根据可用 CPU 和调度限制管理，采样范围、代价公式及同代价候选的出队顺序保持不变。
 
 串行参考版本的回归测试覆盖轨迹数据、多项式系数、代价、出队顺序以及空候选和非整步长采样。构建并运行：
@@ -262,7 +267,7 @@ build/plan/spatial_sampling_test --benchmark
 
 基准输出是该采样函数的耗时，不包含全局坐标转换、碰撞检查等后续规划步骤；实际加速比随采样规模、构建优化选项和可用 CPU 变化。
 
-`SpatialDomainSamplingPaths(..., s0, stop_s_end, true)` 可生成停车候选。`stop_s_end` 是参考线上的绝对 Frenet s；停车模式只返回 `TrajectoryType::Stop`，沿用横向偏移和时长采样，纵向使用五次多项式约束终点位置、零速度和零加速度。插值会保留准确的零速终点和末段时间间隔，后续仍由路径检查筛选速度、加速度、曲率及碰撞约束。
+`SpatialDomainSamplingPaths(s0, c_speed, c_accel, c_d, c_d_d, c_d_dd, stop_s_end, true)` 可生成停车候选。`stop_s_end` 是参考线上的绝对 Frenet s，`c_accel` 是初始 `s_dd`。停车模式只返回 `TrajectoryType::Stop`，沿用横向偏移和时长采样，纵向使用五次多项式约束终点位置、零速度和零加速度。插值会保留准确的零速终点和末段时间间隔，后续仍由路径检查筛选速度、加速度、曲率及碰撞约束。
 
 目标在车后、已到目标但仍在运动，或所采样时长会导致轨迹倒退时，不生成相应停车候选；已在目标处停稳时生成保持轨迹。默认 `is_stop=false`，当前上层 `path_sample` 仍按默认巡航调用，停车条件和停车点需由调用方传入。
 

@@ -11,6 +11,12 @@ T DeclarePlanParameter(const rclcpp::Node::SharedPtr& node, const YAML::Node& se
                                       value ? value.as<T>() : default_value);
 }
 
+double LongitudinalAcceleration(const Position& position)
+{
+    // 将 map 系线加速度投影到车头方向，保留纵向加速度的正负号。
+    return position.ax * std::cos(position.yaw) + position.ay * std::sin(position.yaw);
+}
+
 } // namespace
 
 DataPool* DataPool::instance = nullptr;
@@ -94,8 +100,12 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
     LOG_INFO("lattic.KT = {}", lattic_config.KT);
     lattic_config.KJD = DeclarePlanParameter<double>(nh, lattic, "lattic", "KJD", 2.0);
     LOG_INFO("lattic.KJD = {}", lattic_config.KJD);
-    lattic_config.KD = DeclarePlanParameter<double>(nh, lattic, "lattic", "KD", 20.0);
-    LOG_INFO("lattic.KD = {}", lattic_config.KD);
+    lattic_config.KS = DeclarePlanParameter<double>(nh, lattic, "lattic", "KS", 10.0);
+    LOG_INFO("lattic.KS = {}", lattic_config.KS);
+    lattic_config.KDE = DeclarePlanParameter<double>(nh, lattic, "lattic", "KDE", 3.0);
+    LOG_INFO("lattic.KDE = {}", lattic_config.KDE);
+    lattic_config.KSE = DeclarePlanParameter<double>(nh, lattic, "lattic", "KSE", 30.0);
+    LOG_INFO("lattic.KSE = {}", lattic_config.KSE);
     lattic_config.KLAT = DeclarePlanParameter<double>(nh, lattic, "lattic", "KLAT", 1.0);
     LOG_INFO("lattic.KLAT = {}", lattic_config.KLAT);
     lattic_config.KLON = DeclarePlanParameter<double>(nh, lattic, "lattic", "KLON", 1.0);
@@ -196,6 +206,9 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
     is_new_task = true;   
     is_new_road_info = true;
     odom_sub = nh->create_subscription<nav_msgs::msg::Odometry>("/odom", 10, std::bind(&DataPool::receive_odom_data, this, std::placeholders::_1));
+    acceleration_sub = nh->create_subscription<geometry_msgs::msg::AccelStamped>(
+        "/vehicle/acceleration", 10,
+        std::bind(&DataPool::receive_acceleration_data, this, std::placeholders::_1));
     location_sub = nh->create_subscription<igv_msgs::msg::Location>("/localization", 10, std::bind(&DataPool::receive_location_data, this, std::placeholders::_1));
     occupancy_grid_sub = nh->create_subscription<nav_msgs::msg::OccupancyGrid>("/local_costmap", 10, std::bind(&DataPool::receive_occupancy_grid, this, std::placeholders::_1));
     obstacle_boxes_sub = nh->create_subscription<igv_msgs::msg::ObstacleBoxArray>(
@@ -207,12 +220,32 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
 }
 void DataPool::receive_odom_data(const nav_msgs::msg::Odometry::SharedPtr msg)
 {    
-    std::unique_lock<std::mutex> lock(mutexodomdata);
+    std::unique_lock<std::mutex> lock(mutexlocationpoint);
     
     currect_position.v =  msg->twist.twist.linear.x;
     currect_position.dot_yaw = msg->twist.twist.angular.z;
     LOG_INFO("receive odom data, v: {}, dot_yaw: {}", currect_position.v, currect_position.dot_yaw);
 }
+
+void DataPool::receive_acceleration_data(const geometry_msgs::msg::AccelStamped::ConstSharedPtr& msg)
+{
+    const auto& linear = msg->accel.linear;
+    if (msg->header.frame_id != "map") {
+        LOG_WARN("忽略车辆加速度：需要 map 坐标系，收到 {}", msg->header.frame_id);
+        return;
+    }
+    if (!std::isfinite(linear.x) || !std::isfinite(linear.y) || !std::isfinite(linear.z)) {
+        LOG_WARN("忽略非有限的车辆加速度");
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(mutexlocationpoint);
+    currect_position.ax = linear.x;
+    currect_position.ay = linear.y;
+    currect_position.az = linear.z;
+    currect_position.a = LongitudinalAcceleration(currect_position);
+}
+
 void DataPool::receive_left_bound(const nav_msgs::msg::Path::SharedPtr msg)
 {
     std::unique_lock<std::mutex> lock(mutexleftbound);    
@@ -361,8 +394,7 @@ void DataPool::receive_location_data(const igv_msgs::msg::Location::SharedPtr ms
         currect_position.vx = msg->vel.x;
         currect_position.vy = msg->vel.y;
         currect_position.vz = msg->vel.z;
-        // currect_position.dot_yaw = msg->gyr.z;     
-        currect_position.a = 0.0;  
+        currect_position.a = LongitudinalAcceleration(currect_position);
         location_receive_time = nh->now();
         LOG_INFO("receive location data,x: {}, y: {}, phi: {}, v: {}", currect_position.x, currect_position.y, currect_position.yaw * 180 / 3.14159, currect_position.v);
     }

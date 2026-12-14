@@ -97,6 +97,28 @@ bool BoxSLBoundary(const OBB& box, const LocalTrajectory& reference, SLBoundary&
     return true;
 }
 
+double CruiseDistanceCost(const Eigen::VectorXd& s, double weight)
+{
+    // 只计算本条轨迹的纵向进度，避免零距离或负进度导致除零或负代价。
+    const double progress = s(s.size() - 1) - s(0);
+    return weight * (10.0 / std::max(progress, 1e-6));
+}
+
+bool IsForwardStop(double distance, double speed, double accel, double duration)
+{
+    // 令 u=t/T，停车五次曲线的速度为 (1-u)^2 * (speed + b*u + c*u^2)。
+    // 初速非负，还需检查二次项在右端点和区间内极小值处的符号。
+    const double b = 2.0 * speed + accel * duration;
+    const double c = 30.0 * distance / duration - 15.0 * speed - 2.5 * accel * duration;
+    if (speed + b + c < -1e-10) {
+        return false;
+    }
+    if (c > 0.0 && b < 0.0 && -b < 2.0 * c) {
+        return speed - b * b / (4.0 * c) >= -1e-10;
+    }
+    return true;
+}
+
 bool Overlaps(const SLBoundary& a, const SLBoundary& b)
 {
     return a.min_s <= b.max_s && b.min_s <= a.max_s &&
@@ -127,7 +149,9 @@ Frenet_plan::Frenet_plan(LatticConfig l_c, double con_cyc)
     KJ = l_c.KJ;
     KT = l_c.KT;
     KJD = l_c.KJD;
-    KD = l_c.KD;
+    KS = l_c.KS;
+    KDE = l_c.KDE;
+    KSE = l_c.KSE;
     KLAT = l_c.KLAT;
     KLON = l_c.KLON;
     KCAC = l_c.KCAC;
@@ -159,8 +183,9 @@ LocalTrajectory Frenet_plan::run(FrenetPathPoint s_p,LocalTrajectory ref_line,Lo
             LOG_ERROR("start point is nan!");
             return t_path;
         }
-    LOG_INFO("start_point.s_d: {}, start_point.l: {}, start_point.l_ds: {}, start_point.l_dds: {}, start_point.s: {}",
+    LOG_INFO("start_point.s_d: {}, start_point.s_dd: {}, start_point.l: {}, start_point.l_ds: {}, start_point.l_dds: {}, start_point.s: {}",
         start_point.s_d,
+        start_point.s_dd,
         start_point.l,
         start_point.l_ds,
         start_point.l_dds,
@@ -238,6 +263,12 @@ LocalTrajectory Frenet_plan::frenet_optimal_planning(Spline2D& csp,Position star
             temp_point.cur = op_path.c(i);
             temp_point.v = op_path.v(i);
             temp_point.a = op_path.a(i);
+            // 拼接点会再次经 Cartesian2Frenet 投影，保留切向和法向加速度。
+            const double normal_accel = temp_point.v * temp_point.v * temp_point.cur;
+            const double cos_yaw = std::cos(temp_point.yaw);
+            const double sin_yaw = std::sin(temp_point.yaw);
+            temp_point.ax = temp_point.a * cos_yaw - normal_accel * sin_yaw;
+            temp_point.ay = temp_point.a * sin_yaw + normal_accel * cos_yaw;
             result_path.emplace_back(temp_point);
         }
     }else
@@ -251,26 +282,38 @@ LocalTrajectory Frenet_plan::frenet_optimal_planning(Spline2D& csp,Position star
 
 std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_plan::path_sample(Position start_point)
 {
-    if(sample_type == 0)
-    {
-        return this->SpatialDomainSamplingPaths(start_point.s_d, start_point.l, start_point.l_ds, start_point.l_dds, start_point.s);
-
-    }else if(sample_type == 1)//sl独立采样，在组合。
-    {
-        return this->SpatialDomainIndependentSamplingPaths(start_point.s_d, start_point.l, start_point.l_ds, start_point.l_dds, start_point.s);
-    }else if(sample_type == 2)//时间域采样，对于阿克曼车辆，时间域采样不合适。不要使用。
-    {
-        return this->TimeDomainSamplingPaths(start_point.s_d, start_point.l, start_point.l_d, start_point.l_dd, start_point.s);
+    if (!std::isfinite(start_point.s_dd)) {
+        LOG_ERROR("Invalid initial Frenet acceleration: {}", start_point.s_dd);
+        return {};
     }
-    return this->SpatialDomainSamplingPaths(start_point.s_d, start_point.l, start_point.l_ds, start_point.l_dds, start_point.s);
+    // 纵向多项式描述 s(t)，初始加速度取沿参考线的 s_dd。
+    if (sample_type == 1) //横纵向独立采样，在组合
+    {
+        return SpatialDomainIndependentSamplingPaths(
+            start_point.s, start_point.s_d, start_point.s_dd,
+            start_point.l, start_point.l_ds, start_point.l_dds);
+    }
+    if (sample_type == 2) //时间域采样，阿克曼小车一般不使用
+    {
+        return TimeDomainSamplingPaths(
+            start_point.s, start_point.s_d, start_point.s_dd,
+            start_point.l, start_point.l_d, start_point.l_dd);
+    }
+    //横向基于纵向采样，阿克曼小车一般使用
+    return SpatialDomainSamplingPaths(
+        start_point.s, start_point.s_d, start_point.s_dd,
+        start_point.l, start_point.l_ds, start_point.l_dds);
 }
 
 std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost>
-Frenet_plan::SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0, double stop_s_end, bool is_stop)
+Frenet_plan::SpatialDomainSamplingPaths(
+    double s0, double c_speed, double c_accel,
+    double c_d, double c_d_d, double c_d_dd,
+    double stop_s_end, bool is_stop)
 {
     // stop_s_end 是参考线上的绝对 Frenet s，停车只支持向前到达目标点。
     if (is_stop && (!std::isfinite(stop_s_end) || !std::isfinite(s0) ||
-                    !std::isfinite(c_speed) || c_speed < 0.0 || stop_s_end < s0 ||
+                    !std::isfinite(c_speed) || !std::isfinite(c_accel) || c_speed < 0.0 || stop_s_end < s0 ||
                     !(DT > 0.0) || !(MINT > 0.0) || !std::isfinite(DT))) {
         return {};
     }
@@ -298,6 +341,7 @@ Frenet_plan::SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d
                 return {}; // 已到停车点但仍在运动，无法生成不越过目标点的前向轨迹。
             }
             // 已停稳时保持当前位置，避免对零长度空间区间求解五次曲线。
+            c_accel = 0.0;
             lateral_samples.assign(1, c_d);
         }
         std::vector<std::vector<Frenet_path>> stop_batches(lateral_samples.size());
@@ -306,11 +350,10 @@ Frenet_plan::SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d
             auto& batch = stop_batches[index];
             batch.reserve(time_samples.size());
             for (const double Ti : time_samples) {
-                // 初末加速度均为零、末速度为零的五次曲线，前向单调需要距离 >= 0.4*v0*T。
-                if (stopping_distance < 0.4 * c_speed * Ti) {
+                if (!IsForwardStop(stopping_distance, c_speed, c_accel, Ti)) {
                     continue;
                 }
-                quintic_polynomial lon_qp(s0, c_speed, 0.0, stop_s_end, 0.0, 0.0, Ti);
+                quintic_polynomial lon_qp(s0, c_speed, c_accel, stop_s_end, 0.0, 0.0, Ti);
                 quintic_polynomial lat_qp;
                 if (stopping_distance == 0.0) {
                     lat_qp.set_param(c_d, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -360,7 +403,7 @@ Frenet_plan::SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d
                 const double Jp = fp.d_ddd.squaredNorm();
                 const double Js = fp.s_ddd.squaredNorm();
                 const double Jd = fp.d.squaredNorm();
-                fp.cd = KJ * Jp + KT * Ti + KJD * Jd + KD * di * di;
+                fp.cd = KJ * Jp + KT * Ti + KJD * Jd + KDE * di * di;
                 // 停车评价平滑性和时长，不再奖励巡航目标速度或接近加速度上限。
                 fp.cv = KJ * Js + KT * Ti;
                 fp.cf = KLAT * fp.cd + KLON * fp.cv;
@@ -411,7 +454,7 @@ Frenet_plan::SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d
             for(auto i_t = std::make_pair(0, 0.0); i_t.first < static_cast<int>(ceil(Ti/DT)) && i_t.second < Ti; ++i_t.first, i_t.second += DT) {
                 fp.t(i_t.first) = i_t.second;
             }
-            auto lon_qp = quartic_polynomial(s0, c_speed, 0.0, tv, 0.0, Ti);
+            auto lon_qp = quartic_polynomial(s0, c_speed, c_accel, tv, 0.0, Ti);
             double s_end = lon_qp.calc_point(Ti);
 
             auto lat_qp = quintic_polynomial(c_d, c_d_d, c_d_dd, di, 0.0, 0.0, s0, s_end);
@@ -434,14 +477,14 @@ Frenet_plan::SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d
             auto Js = (fp.s_ddd.array() * fp.s_ddd.array()).matrix().sum();
             auto Jd = (fp.d.array() * fp.d.array()).matrix().sum();
 
-            auto c_eff = KEFF * pow((MAX_ACCEL - fp.s_dd.array().abs().maxCoeff()),2);
+            auto c_eff = pow((MAX_ACCEL - fp.s_dd.array().abs().maxCoeff()),2);
             // square of diff from target speed
             auto ds = pow((TARGET_SPEED - fp.s_d[fp.s_d.size() - 1]),2);
             auto dd = pow(fp.d[fp.d.size() -1], 2);
 
-            fp.cd = KJ * Jp + KT * Ti + KJD * Jd + KD * dd;
-            fp.cv = KJ * Js + KT * Ti + KD * ds;
-            fp.cf = KLAT * fp.cd + KLON * fp.cv + c_eff;
+            fp.cd = KJ * Jp + KT * Ti + KJD * Jd + KDE * dd;
+            fp.cv = KJ * Js + KT * Ti + KSE * ds + KEFF * c_eff + CruiseDistanceCost(fp.s, KS);
+            fp.cf = KLAT * fp.cd + KLON * fp.cv;
 
             fp.lat_line.set_param(lat_qp.a0, lat_qp.a1, lat_qp.a2, lat_qp.a3, lat_qp.a4, lat_qp.a5);
             fp.lon_line_4.set_param(lon_qp.a0, lon_qp.a1, lon_qp.a2, lon_qp.a3, lon_qp.a4);
@@ -457,7 +500,11 @@ Frenet_plan::SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d
     return frenet_paths;
 }
 
-std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_plan::SpatialDomainIndependentSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0){
+std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost>
+Frenet_plan::SpatialDomainIndependentSamplingPaths(
+    double s0, double c_speed, double c_accel,
+    double c_d, double c_d_d, double c_d_dd)
+{
     std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> frenet_paths;
     //  generate path to each offset goal
     std::vector<quintic_polynomial> lat_qp_path;
@@ -488,7 +535,7 @@ std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_p
             for(auto i_t = std::make_pair(0, 0.0); i_t.first < static_cast<int>(ceil(Ti/DT)) && i_t.second < Ti; ++i_t.first, i_t.second += DT) {
                 fp.t(i_t.first) = i_t.second;
             }
-            auto lon_qp = quartic_polynomial(s0, c_speed, 0.0, tv, 0.0, Ti);
+            auto lon_qp = quartic_polynomial(s0, c_speed, c_accel, tv, 0.0, Ti);
 
             for(int j = 0; j < lat_qp_path.size(); j++)
             {
@@ -515,8 +562,8 @@ std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_p
                     // square of diff from target speed
                     auto ds = pow((TARGET_SPEED - fp.s_d[fp.s_d.size() - 1]),2);
 
-                    fp.cd = KJ * Jp + KT * Ti + KD * pow(fp.d[fp.d.size() -1], 2);
-                    fp.cv = KJ * Js + KT * Ti + KD * ds;
+                    fp.cd = KJ * Jp + KT * Ti + KDE * pow(fp.d[fp.d.size() -1], 2);
+                    fp.cv = KJ * Js + KT * Ti + KSE * ds + CruiseDistanceCost(fp.s, KS);
                     fp.cf = KLAT * fp.cd + KLON * fp.cv;
                     
                     
@@ -528,7 +575,11 @@ std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_p
     return frenet_paths;
 }
 
-std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_plan::TimeDomainSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0){
+std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost>
+Frenet_plan::TimeDomainSamplingPaths(
+    double s0, double c_speed, double c_accel,
+    double c_d, double c_d_d, double c_d_dd)
+{
     std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> frenet_paths;
     //  generate path to each offset goal
     for(double di = 0.0 - MAX_ROAD_WIDTH; di < MAX_ROAD_WIDTH; di += D_ROAD_W){
@@ -569,7 +620,7 @@ std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_p
             // Longitudinal motion planning (Velocity keeping)
             for(double tv = SMALL_SPEED; tv <= TARGET_SPEED ; tv += D_T_S){
                 auto tfp = fp;
-                auto lon_qp = quartic_polynomial(s0, c_speed, 0.0, tv, 0.0, Ti);
+                auto lon_qp = quartic_polynomial(s0, c_speed, c_accel, tv, 0.0, Ti);
                 //std::cout << "fp.t.size(): " << fp.t.size() << std::endl;
                 for(int i = 0; i < fp.t.size(); ++i)
                     tfp.s(i) = lon_qp.calc_point(fp.t(i));
@@ -585,13 +636,12 @@ std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> Frenet_p
                 // square of diff from target speed
                 auto ds = pow((TARGET_SPEED - tfp.s_d[tfp.s_d.size() - 1]),2);
                 
-                tfp.cd = KJ * Jp + KT * Ti + KD * pow(tfp.d[tfp.d.size() -1], 2);
-                tfp.cv = KJ * Js + KT * Ti + KD * ds;
+                tfp.cd = KJ * Jp + KT * Ti + KDE * pow(tfp.d[tfp.d.size() -1], 2);
+                tfp.cv = KJ * Js + KT * Ti + KSE * ds + CruiseDistanceCost(tfp.s, KS);
                 tfp.cf = KLAT * tfp.cd + KLON * tfp.cv;
 
-                fp.lat_line.set_param(lat_qp.a0, lat_qp.a1, lat_qp.a2, lat_qp.a3, lat_qp.a4, lat_qp.a5);
-                fp.lon_line_4.set_param(lon_qp.a0, lon_qp.a1, lon_qp.a2, lon_qp.a3, lon_qp.a4);
-
+                tfp.lat_line = lat_qp;
+                tfp.lon_line_4 = lon_qp;
                 frenet_paths.push(tfp);
             }
         }
@@ -819,7 +869,8 @@ bool Frenet_plan::check_paths(Frenet_path& fp, const LocalTrajectory& left_bound
     const LocalTrajectory& right_bound, const ObstacleGroup& obstacle_group,
     const LocalTrajectory& reference_line, std::optional<std::uint64_t> trajectory_start_time){    
     
-    if(fp.s_d.array().abs().maxCoeff()> MAX_SPEED)
+    // 负初始加速度可能使低速巡航曲线短暂倒退，不能用全局速度的模掩盖反向运动。
+    if (fp.s_d.minCoeff() < -1e-8 || fp.s_d.maxCoeff() > MAX_SPEED)
         return false;
     // if(fp.d_d.maxCoeff()> MAX_SPEED_LAT)
     //     return false;

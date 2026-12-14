@@ -367,7 +367,8 @@ double Workflow::SpeedToZero()
     }    
     // LOG_INFO("speed_commond: {}", speed_commond);
     // LOG_INFO("std::floor(speed_commond): {}", std::floor(speed_commond * 10.0) / 10.0);
-    return (int(speed_commond * 10.0)) /10.0 ;
+    // return (int(speed_commond * 10.0)) /10.0 ;
+    return speed_commond;
 }
 double  Workflow::brk_press_check(double speed_cmd)
 {

@@ -9,6 +9,7 @@
 #include "log/log.h"
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <geometry_msgs/msg/accel_stamped.hpp>
 #include <geometry_msgs/msg/pose.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
@@ -49,6 +50,7 @@ class DataPool{
 
     rclcpp::Node::SharedPtr nh;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub;
+    rclcpp::Subscription<geometry_msgs::msg::AccelStamped>::SharedPtr acceleration_sub;
     rclcpp::Subscription<igv_msgs::msg::Location>::SharedPtr location_sub;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr occupancy_grid_sub;
     rclcpp::Subscription<igv_msgs::msg::ObstacleBoxArray>::SharedPtr obstacle_boxes_sub;
@@ -108,10 +110,10 @@ public:
         std::mutex mutexrefline;
         std::mutex mutexleftbound;
         std::mutex mutexrightbound;
-        std::mutex mutexodomdata;
         std::mutex mutexlatticconfig;
         std::mutex mutexilqrconfig;
     void receive_odom_data(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void receive_acceleration_data(const geometry_msgs::msg::AccelStamped::ConstSharedPtr& msg);
     void receive_left_bound(const nav_msgs::msg::Path::SharedPtr msg);
     void receive_right_bound(const nav_msgs::msg::Path::SharedPtr msg);
     void receive_ref_line(const nav_msgs::msg::Path::SharedPtr msg);

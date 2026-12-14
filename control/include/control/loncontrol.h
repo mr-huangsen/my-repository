@@ -14,7 +14,6 @@
 #include "log/log.h"
 #include "datapool.h"
 #include "igv_msgs/msg/control_information.hpp"
-#include "common/differential_tracker.h"
 #include "common/qp_solve.h"
 #include "control/latcontrol.h"
 
@@ -32,10 +31,6 @@ class LonControl{
     double SpeedCheck(double speed,LongitudinalParam lonp);
     double TorqueCheck(double torque);
     double FitTorqueTable(double speed, double acc, double pitch);
-    std::shared_ptr<DifferentialTracker> differential_tracker_es = std::make_shared<DifferentialTracker>(0.9);
-    std::shared_ptr<DifferentialTracker> differential_tracker_dot_es = std::make_shared<DifferentialTracker>(0.9);
-    std::shared_ptr<DifferentialTracker> differential_tracker_dot_dot_es = std::make_shared<DifferentialTracker>(0.9);
-    std::shared_ptr<DifferentialTracker> differential_tracker_refer_v = std::make_shared<DifferentialTracker>(0.9);
       
     public:
     LonControl();

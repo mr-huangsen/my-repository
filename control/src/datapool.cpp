@@ -251,23 +251,24 @@ void DataPool::receive_trajectory_path(const igv_msgs::msg::LocalTrajectory::Con
 
     if(0 == msg->flag_stop)
     {
-        LOG_INFO("receive path, the point of path is: {}", msg->waypoint.size());
-        // for(size_t i = 0; i < msg->waypoint.size(); ++i)
-        // {
-        //     const auto& point = msg->waypoint[i];
-        //     LOG_INFO("local_path.index: {}, local_path.x: {}, local_path.y: {}, local_path.phi: {}, "
-        //               "local_path.kappa: {}, local_path.v: {}, local_path.a: {}, local_path.timestamp: {}",
-        //               i, point.x, point.y, point.phi,
-        //               point.kappa, point.v, point.a, point.timestamp);
-        // }
+        LOG_INFO("receive path, the point of path is: {}", msg->waypoint.size());        
         local_trajectory.waypoint.clear();
         if(check_path(*msg))
         {
             local_trajectory = *msg;
         }
         else
-        {
+        {            
             LOG_ERROR("check path is not pass!!!!");
+            local_trajectory.waypoint.clear();
+            for(size_t i = 0; i < msg->waypoint.size(); ++i)
+            {
+                const auto& point = msg->waypoint[i];
+                LOG_ERROR("local_path.index: {}, local_path.x: {}, local_path.y: {}, local_path.phi: {}, "
+                        "local_path.kappa: {}, local_path.v: {}, local_path.a: {}, local_path.timestamp: {}",
+                        i, point.x, point.y, point.phi,
+                        point.kappa, point.v, point.a, point.timestamp);
+            }
         }
     }else if(1 == msg->flag_stop)
     {
@@ -298,8 +299,7 @@ bool DataPool::check_path(const LocalTrajectory& trajectory)
         control_status.path_check = 1;
         LOG_ERROR("local path time is serious lag!!!time gap: {}",
                    (nh->now().seconds() - points.front().timestamp/1.0/1e6));
-        // return false;
-        return true;
+        return false;
     }
     for(const auto& point : points)
     {
@@ -314,8 +314,7 @@ bool DataPool::check_path(const LocalTrajectory& trajectory)
         control_status.path_check = 2;
         LOG_ERROR("the number of local path which kappa is over maxkappa : {}, maxkappa: {}",
                    cnt, lat_param.max_kappa);
-        // return false;
-        return true;
+        return false;
     }
     for(size_t i = 0; i + 1 < points.size(); ++i)
     {
@@ -328,8 +327,7 @@ bool DataPool::check_path(const LocalTrajectory& trajectory)
             LOG_ERROR("the phi and kappa of local path change too fast!!diff_kappa:  {}, diff_phi: {}, "
                        "diff_dist{}, point index: {}",
                        diff_kappa, diff_phi, diff_dist, i);
-            // return false;
-            return true;
+            return false;
         }
     }
     for(const auto& point : points)
@@ -340,7 +338,7 @@ bool DataPool::check_path(const LocalTrajectory& trajectory)
         {
             control_status.path_check = 5;
             LOG_ERROR("path exist nan or inf !!!");
-            return true;
+            return false;
         }    
 
         

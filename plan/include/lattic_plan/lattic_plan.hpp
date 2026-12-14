@@ -139,7 +139,9 @@ class Frenet_plan{
     double KJ;
     double KT;
     double KJD;
-    double KD;
+    double KS;
+    double KDE;
+    double KSE;
     double KLAT;
     double KLON;
     double KCAC;
@@ -158,12 +160,20 @@ public:
 
     std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> path_sample(Position start_point);
 
-    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> TimeDomainSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0);
+    // 前三项为 s、s_d、s_dd。横向三项在时间域为 l、l_d、l_dd，空间域为 l、l_ds、l_dds。
+    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> TimeDomainSamplingPaths(
+        double s0, double c_speed, double c_accel,
+        double c_d, double c_d_d, double c_d_dd);
 
     // is_stop 为真时只生成停车轨迹，stop_s_end 是参考线上的绝对 Frenet s。
-    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> SpatialDomainSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0, double stop_s_end = 0.0, bool is_stop = false);
+    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> SpatialDomainSamplingPaths(
+        double s0, double c_speed, double c_accel,
+        double c_d, double c_d_d, double c_d_dd,
+        double stop_s_end = 0.0, bool is_stop = false);
 
-    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> SpatialDomainIndependentSamplingPaths(double c_speed, double c_d, double c_d_d, double c_d_dd, double s0);
+    std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> SpatialDomainIndependentSamplingPaths(
+        double s0, double c_speed, double c_accel,
+        double c_d, double c_d_d, double c_d_dd);
 
     bool calc_global_paths(Frenet_path &, Spline2D &);
     

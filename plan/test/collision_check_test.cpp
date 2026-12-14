@@ -21,7 +21,7 @@ LatticConfig Configuration()
     config.MINT = config.MAXT = 3;
     config.SMALL_SPEED = config.TARGET_SPEED = 1;
     config.D_T_S = 1;
-    config.KJ = config.KT = config.KD = config.KLAT = config.KLON = 1;
+    config.KJ = config.KT = config.KDE = config.KSE = config.KLAT = config.KLON = 1;
     return config;
 }
 
@@ -151,7 +151,7 @@ int main()
         left[1].x = right[1].x = 30;
         for (auto& point : left) point.y = 10;
         for (auto& point : right) point.y = -10;
-        const auto sample = [&] { return planner.SpatialDomainSamplingPaths(1, 0, 0, 0, 5); };
+        const auto sample = [&] { return planner.SpatialDomainSamplingPaths(5, 1, 0, 0, 0, 0); };
         auto selected = planner.get_optimal_path(sample(), spline, left, right, {Box(dynamic_obs, 6, 2, 0, 2)}, shared_reference);
         Require(selected.valid && selected.t.size() == selected.x.size() && selected.x.size() > 0,
                 "Selection did not preserve times or clear moving obstacle");

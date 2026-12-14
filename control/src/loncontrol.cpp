@@ -50,14 +50,7 @@ void LonControl::error_calculate(Position current_point, Position match_point)
     car_error_.lonerror.error_dot_s_sum =  (fabs(car_error_.lonerror.error_dot_s_sum) > car_error_.lonerror.dot_s_sum_limit) ? std::copysign(car_error_.lonerror.dot_s_sum_limit,car_error_.lonerror.error_dot_s_sum):car_error_.lonerror.error_dot_s_sum;
     if(car_error_.lonerror.error_dot_s_sum * car_error_.lonerror.error_dot_s < 0)
         car_error_.lonerror.error_dot_s_sum = 0;
-    //加入微分跟踪器降低纵向跟踪的阶跃 微分跟踪器暂定1秒的跟踪延时 速度柔化
-    car_error_.lonerror.error_s_smooth = differential_tracker_es->work(car_error_.lonerror.error_s,dt);
-    car_error_.lonerror.error_dot_s_smooth = differential_tracker_dot_es->work(car_error_.lonerror.error_dot_s,dt);
-    car_error_.lonerror.error_dot_dot_s_smooth = differential_tracker_dot_dot_es->work(car_error_.lonerror.error_dot_dot_s,dt);
-    car_error_.lonerror.error_s_sum_smooth = car_error_.lonerror.error_s_sum_smooth + car_error_.lonerror.error_s_smooth;    
-    car_error_.lonerror.error_s_sum_smooth =  (fabs(car_error_.lonerror.error_s_sum_smooth) > car_error_.lonerror.s_sum_limit) ? std::copysign(car_error_.lonerror.s_sum_limit,car_error_.lonerror.error_s_sum_smooth):car_error_.lonerror.error_s_sum_smooth;
-    if(car_error_.lonerror.error_s_sum_smooth * car_error_.lonerror.error_s_smooth < 0)
-        car_error_.lonerror.error_s_sum_smooth = 0;
+
     LOG_INFO("current_point,x,y,v,phi,steer:{} ,{} ,{} ,{}, {}",
               current_point.x, current_point.y, current_point.v, current_point.phi, current_point.steer);
     LOG_INFO("match_point,x,y,v,phi,kappa: {} ,{} ,{} ,{}, {}",
@@ -112,7 +105,7 @@ igv_msgs::msg::ControlInformation  LonControl::lon_contrl_calculate(Position cur
         res.speed = SpeedCheck(res.speed,m_lon_param);
         LOG_INFO("lon control mode: speed, commond, lon : {}", res.speed);
         //将速度四舍五入
-        res.speed = round(res.speed * 10) / 10.0;
+        // res.speed = round(res.speed * 10) / 10.0;
 
     }else if( 0 == m_lon_param.torque_rpm_mode)//选用底盘的扭矩模式
     {
@@ -301,9 +294,4 @@ void LonControl::clear_error()
     car_error_.lonerror.error_s_last = 0;
     car_error_.lonerror.error_dot_s_sum = 0;
     car_error_.lonerror.error_dot_s_last = 0;
-    differential_tracker_es->clear();
-    differential_tracker_dot_es->clear();
-    differential_tracker_dot_dot_es->clear();
-    differential_tracker_refer_v->clear();
-
 }

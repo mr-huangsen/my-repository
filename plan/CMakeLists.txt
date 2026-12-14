@@ -124,6 +124,12 @@ if(BUILD_TESTING)
     ENVIRONMENT "ROS_DOMAIN_ID=186;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ros_logs")
   set_tests_properties(obstacle_motion_threshold_override PROPERTIES TIMEOUT 30
     ENVIRONMENT "ROS_DOMAIN_ID=187;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ros_logs")
+  add_executable(vehicle_acceleration_test test/vehicle_acceleration_test.cpp)
+  target_link_libraries(vehicle_acceleration_test plan_lib)
+  add_test(NAME vehicle_acceleration COMMAND vehicle_acceleration_test --ros-args
+    -p plan_config:=${CMAKE_CURRENT_SOURCE_DIR}/config/plan.yaml)
+  set_tests_properties(vehicle_acceleration PROPERTIES TIMEOUT 30
+    ENVIRONMENT "ROS_DOMAIN_ID=188;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ros_logs")
 endif()
 
 ament_package()

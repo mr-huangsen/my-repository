@@ -13,7 +13,6 @@
 #include <ctype.h>
 #include "log/log.h"
 #include "datapool.h"
-#include "common/differential_tracker.h"
 #include "common/qp_solve.h"
 
 struct PidController{
@@ -49,11 +48,6 @@ struct LonError
     double error_dot_s_sum = 0.0;
     double error_s_last = 0.0;
     double error_dot_s_last = 0.0;
-    double error_s_smooth = 0.0;
-    double error_dot_s_smooth = 0.0;
-    double error_dot_dot_s_smooth = 0.0;
-    double error_s_sum_smooth = 0.0;
-    double error_s_last_smooth = 0.0;
     double s_sum_limit = 0.6;
     double dot_s_sum_limit = 7.5;
 };

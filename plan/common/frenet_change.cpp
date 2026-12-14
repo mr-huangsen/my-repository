@@ -7,7 +7,7 @@ std::vector<double> CalcS(const std::vector<FrenetPathPoint> &ref_path)
     std::vector<double> path_point_s;
     path_point_s.push_back(0.0);
     double t_s = 0;
-    double t_sum;
+    double t_sum = 0.0;
     for(int i = 1;i<ref_path.size();i++)
     {
         t_s = CalcDist(ref_path[i].x,ref_path[i].y,ref_path[i-1].x,ref_path[i-1].y);

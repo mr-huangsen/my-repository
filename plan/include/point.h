@@ -51,6 +51,7 @@ class CartesianPathPoint: public VehicleParam{
             v = 0;
             ax = 0;
             ay = 0;
+            az = 0;
             a = 0; 
             dot_yaw = 0;
 
@@ -142,7 +143,9 @@ struct LatticConfig
     double KJ;
     double KT;
     double KJD;
-    double KD;
+    double KS;  // longitudinal distance
+    double KDE; // lateral endpoint offset
+    double KSE; // terminal speed error
     double KLAT;
     double KLON;
     double KCAC;

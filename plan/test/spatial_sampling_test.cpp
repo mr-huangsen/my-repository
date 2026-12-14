@@ -10,8 +10,8 @@
 using PathQueue = std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost>;
 
 // Serial reference preserves the original sampler for deterministic regression checks.
-PathQueue SerialSampling(const LatticConfig& config, double c_speed, double c_d,
-                         double c_d_d, double c_d_dd, double s0){
+PathQueue SerialSampling(const LatticConfig& config, double s0, double c_speed, double c_accel,
+                         double c_d, double c_d_d, double c_d_dd){
     const auto MAX_ROAD_WIDTH = config.MAX_ROAD_WIDTH;
     const auto D_ROAD_W = config.D_ROAD_W;
     const auto SMALL_SPEED = config.SMALL_SPEED;
@@ -26,7 +26,9 @@ PathQueue SerialSampling(const LatticConfig& config, double c_speed, double c_d,
     const auto KJ = config.KJ;
     const auto KT = config.KT;
     const auto KJD = config.KJD;
-    const auto KD = config.KD;
+    const auto KS = config.KS;
+    const auto KDE = config.KDE;
+    const auto KSE = config.KSE;
     const auto KLAT = config.KLAT;
     const auto KLON = config.KLON;
     std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> frenet_paths;
@@ -57,7 +59,7 @@ PathQueue SerialSampling(const LatticConfig& config, double c_speed, double c_d,
                 for(auto i_t = std::make_pair(0, 0.0); i_t.first < static_cast<int>(ceil(Ti/DT)) && i_t.second < Ti; ++i_t.first, i_t.second += DT) {
                     fp.t(i_t.first) = i_t.second;
                 }
-                auto lon_qp = quartic_polynomial(s0, c_speed, 0.0, tv, 0.0, Ti);
+                auto lon_qp = quartic_polynomial(s0, c_speed, c_accel, tv, 0.0, Ti);
                 // std::cout << "fp.t.size(): " << fp.t.size() << std::endl;
                 // double s_end = fp.s(fp.t.size()-1);
                 // double s_end = lon_qp.calc_point(fp.t(fp.t.size()-1));
@@ -89,10 +91,10 @@ PathQueue SerialSampling(const LatticConfig& config, double c_speed, double c_d,
                 auto ds = pow((TARGET_SPEED - fp.s_d[fp.s_d.size() - 1]),2);
                 auto dd = pow(fp.d[fp.d.size() -1], 2);
 
-                fp.cd = KJ * Jp + KT * Ti + KJD * Jd + KD * dd;
-                fp.cv = KJ * Js + KT * Ti + KD * ds;
+                fp.cd = KJ * Jp + KT * Ti + KJD * Jd + KDE * dd;
+                const double progress = fp.s.tail(1)(0) - fp.s(0);
+                fp.cv = KJ * Js + KT * Ti + KSE * ds + c_eff + KS * (10.0 / progress);
                 fp.cf = KLAT * fp.cd + KLON * fp.cv;
-                fp.cf = KLAT * fp.cd + KLON * fp.cv + c_eff;
 
                 fp.lat_line.set_param(lat_qp.a0, lat_qp.a1, lat_qp.a2, lat_qp.a3, lat_qp.a4, lat_qp.a5);
                 fp.lon_line_4.set_param(lon_qp.a0, lon_qp.a1, lon_qp.a2, lon_qp.a3, lon_qp.a4);
@@ -133,7 +135,9 @@ LatticConfig Configuration()
     config.KJ = 0.1;
     config.KT = 0.1;
     config.KJD = 200.0;
-    config.KD = 30.0;
+    config.KS = 10.0;
+    config.KDE = 3.0;
+    config.KSE = 30.0;
     config.KLAT = 1.0;
     config.KLON = 1.0;
     config.KEFF = 2.0;
@@ -176,28 +180,113 @@ void Compare(PathQueue expected, PathQueue actual)
 void Check(const LatticConfig& config)
 {
     Frenet_plan planner(config, 0.02);
-    const auto reference = SerialSampling(config, 0.8, 0.15, 0.01, -0.002, 5.0);
+    const auto reference = SerialSampling(config, 5.0, 0.8, 0.0, 0.15, 0.01, -0.002);
     for (const std::size_t threads : {1, 2, 4}) {
         tbb::global_control limit(tbb::global_control::max_allowed_parallelism, threads);
         for (int repetition = 0; repetition < 2; ++repetition) {
-            Compare(reference, planner.SpatialDomainSamplingPaths(0.8, 0.15, 0.01, -0.002, 5.0));
+            Compare(reference, planner.SpatialDomainSamplingPaths(5.0, 0.8, 0.0, 0.15, 0.01, -0.002));
         }
     }
 }
 
-void CheckStopping(const LatticConfig& config)
+void CheckDistanceRanking()
+{
+    auto config = Configuration();
+    config.KJ = config.KT = config.KJD = config.KDE = config.KSE = config.KEFF = 0.0;
+    config.MAX_ROAD_WIDTH = 1.0;
+    config.MAXT = 3.0;
+    Position start{};
+    start.s = 15.0;
+    start.s_d = 0.8;
+    for (int mode : {0, 1, 2}) {
+        config.sample_type = mode;
+        Frenet_plan planner(config, 0.02);
+        auto paths = planner.path_sample(start);
+        Require(!paths.empty(), "No cruise candidates for distance ranking");
+        const double best_progress = paths.top().s.tail(1)(0) - start.s;
+        bool has_shorter = false;
+        while (!paths.empty()) {
+            const auto& path = paths.top();
+            const double progress = path.s.tail(1)(0) - start.s;
+            Require(std::isfinite(path.cf) && progress <= best_progress + 1e-9,
+                    "Distance weight did not prefer greatest progress");
+            has_shorter |= progress < best_progress - 1e-9;
+            paths.pop();
+        }
+        Require(has_shorter, "Distance ranking needs different path lengths");
+    }
+}
+
+void CheckInitialAcceleration()
+{
+    auto config = Configuration();
+    config.MAX_ROAD_WIDTH = 1.0;
+    config.MAXT = 3.0;
+    Position start{};
+    start.s = 5.0;
+    start.s_d = 1.0;
+    start.l = 0.15;
+    start.l_ds = 0.01;
+    start.l_dds = -0.002;
+    start.l_d = 0.03;
+    start.l_dd = -0.04;
+    for (int mode : {0, 1, 2}) {
+        config.sample_type = mode;
+        Frenet_plan planner(config, 0.02);
+        for (double accel : {-0.4, 0.3}) {
+            start.s_dd = accel;
+            auto candidates = planner.path_sample(start);
+            Require(!candidates.empty(), "Missing cruise candidates");
+            while (!candidates.empty()) {
+                auto path = candidates.top();
+                Require(path.s(0) == start.s && path.s_d(0) == start.s_d && path.s_dd(0) == accel,
+                        "Incorrect longitudinal initial conditions");
+                Require(std::abs(path.d(0) - start.l) < 1e-7 &&
+                        std::abs(path.d_d(0) - (mode == 2 ? start.l_d : start.l_ds)) < 1e-7 &&
+                        std::abs(path.d_dd(0) - (mode == 2 ? start.l_dd : start.l_dds)) < 1e-7,
+                        "Incorrect lateral initial conditions");
+                auto interpolated = planner.trajectory_interp(path);
+                Require(interpolated.s_dd(0) == accel, "Cruise acceleration lost during interpolation");
+                candidates.pop();
+            }
+        }
+    }
+
+    config.sample_type = 0;
+    config.MAX_ROAD_WIDTH = 0.0;
+    Frenet_plan planner(config, 0.02);
+    LocalTrajectory road(4), left(4), right(4);
+    for (std::size_t i = 0; i < road.size(); ++i) {
+        road[i].x = left[i].x = right[i].x = i * 10.0;
+        left[i].y = 5.0;
+        right[i].y = -5.0;
+    }
+    Position vehicle{};
+    vehicle.time = 0;
+    vehicle.x = 5.0;
+    vehicle.v = 1.0;
+    vehicle.ax = vehicle.a = -0.4;
+    const auto first = planner.run(vehicle, road, left, right, {});
+    Require(first.size() > 5 && std::abs(first.front().a - vehicle.ax) < 1e-9,
+            "Measured acceleration lost in Frenet projection");
+    const auto next = planner.run(first[5], road, left, right, {});
+    Require(!next.empty() && std::abs(first[5].a) > 1e-6 &&
+            std::abs(next.front().a - first[5].a) < 1e-9, "Stitched acceleration changed");
+}
+
+void CheckStopping(const LatticConfig& config, double accel = 0.0)
 {
     constexpr double speed = 0.8, start_s = 5.0, stop_s = 7.0;
     Frenet_plan planner(config, 0.02);
     PathQueue reference;
     {
         tbb::global_control limit(tbb::global_control::max_allowed_parallelism, 1);
-        reference = planner.SpatialDomainSamplingPaths(speed, 0.15, 0.01, -0.002, start_s, stop_s, true);
+        reference = planner.SpatialDomainSamplingPaths(start_s, speed, accel, 0.15, 0.01, -0.002, stop_s, true);
     }
     Require(!reference.empty(), "No stopping candidates");
     for (const std::size_t threads : {2, 4}) {
         tbb::global_control limit(tbb::global_control::max_allowed_parallelism, threads);
-        Compare(reference, planner.SpatialDomainSamplingPaths(speed, 0.15, 0.01, -0.002, start_s, stop_s, true));
+        Compare(reference, planner.SpatialDomainSamplingPaths(start_s, speed, accel, 0.15, 0.01, -0.002, stop_s, true));
     }
     Spline2D road({0.0, 10.0, 20.0}, {0.0, 0.0, 0.0});
     while (!reference.empty()) {
@@ -207,7 +296,7 @@ void CheckStopping(const LatticConfig& config)
         const auto last = path.t.size() - 1;
         const double duration = path.t(last);
         Require(std::abs(path.s(0) - start_s) < 1e-8 && std::abs(path.s_d(0) - speed) < 1e-8 &&
-                std::abs(path.s_dd(0)) < 1e-8, "Stopping initial boundary changed");
+                std::abs(path.s_dd(0) - accel) < 1e-8, "Stopping initial boundary changed");
         Require(std::abs(path.d(0) - 0.15) < 1e-7 && std::abs(path.d_d(0) - 0.01) < 1e-7 &&
                 std::abs(path.d_dd(0) + 0.002) < 1e-7, "Stopping lateral initial boundary changed");
         Require(path.s(last) == stop_s && path.s_d(last) == 0 && path.s_dd(last) == 0,
@@ -222,6 +311,7 @@ void CheckStopping(const LatticConfig& config)
         auto interpolated = planner.trajectory_interp(path);
         const auto end = interpolated.s.size() - 1;
         Require(interpolated.valid && interpolated.trajectory_type == TrajectoryType::Stop &&
+                std::abs(interpolated.s_dd(0) - accel) < 1e-8 &&
                 interpolated.t(end) == duration && interpolated.s(end) == stop_s &&
                 interpolated.s_d(end) == 0 && interpolated.s_dd(end) == 0,
                 "Interpolation dropped stopping endpoint or metadata");
@@ -241,10 +331,12 @@ void CheckStoppingEdges()
 {
     auto config = Configuration();
     Frenet_plan planner(config, 0.02);
-    Require(planner.SpatialDomainSamplingPaths(0.8, 0, 0, 0, 5, 4, true).empty(), "Accepted stop behind vehicle");
-    Require(planner.SpatialDomainSamplingPaths(0.8, 0, 0, 0, 5, 5, true).empty(), "Moving at stop point accepted");
-    Require(planner.SpatialDomainSamplingPaths(0.8, 0, 0, 0, 5, 5.01, true).empty(), "Accepted reversing stop polynomial");
-    auto stationary = planner.SpatialDomainSamplingPaths(0, 0.15, 0, 0, 5, 5, true);
+    Require(planner.SpatialDomainSamplingPaths(5, 0.8, 0, 0, 0, 0, 4, true).empty(), "Accepted stop behind vehicle");
+    Require(planner.SpatialDomainSamplingPaths(5, 0.8, 0, 0, 0, 0, 5, true).empty(), "Moving at stop point accepted");
+    Require(planner.SpatialDomainSamplingPaths(5, 0.8, 0, 0, 0, 0, 5.01, true).empty(), "Accepted reversing stop polynomial");
+    Require(planner.SpatialDomainSamplingPaths(5, 0, -0.4, 0, 0, 0, 7, true).empty(),
+            "Negative initial acceleration from rest causes reversal");
+    auto stationary = planner.SpatialDomainSamplingPaths(5, 0, 0, 0.15, 0, 0, 5, true);
     Require(!stationary.empty(), "No stationary holding trajectory");
     while (!stationary.empty()) {
         auto path = stationary.top();
@@ -259,7 +351,7 @@ void CheckStoppingEdges()
     CheckStopping(config); // Stopping does not depend on a non-empty cruise speed grid.
     config.MAXT = config.MINT - 1;
     Frenet_plan no_times(config, 0.02);
-    Require(no_times.SpatialDomainSamplingPaths(0.8, 0, 0, 0, 5, 7, true).empty(), "Empty stopping time grid");
+    Require(no_times.SpatialDomainSamplingPaths(5, 0.8, 0, 0, 0, 0, 7, true).empty(), "Empty stopping time grid");
 }
 
 template <typename Function>
@@ -283,6 +375,8 @@ int main(int argc, char** argv)
     try {
         auto config = Configuration();
         Check(config);
+        CheckDistanceRanking();
+        CheckInitialAcceleration();
         auto uneven = config;
         uneven.MAX_ROAD_WIDTH = 1.25;
         uneven.D_ROAD_W = 0.7;
@@ -294,10 +388,12 @@ int main(int argc, char** argv)
         uneven.DT = 0.07;
         Check(uneven);
         CheckStopping(config);
+        CheckStopping(config, 0.4);
+        CheckStopping(config, -0.4);
         CheckStopping(uneven);
         CheckStoppingEdges();
         auto tied = uneven;
-        tied.KJ = tied.KT = tied.KJD = tied.KD = tied.KLAT = tied.KLON = tied.KEFF = 0;
+        tied.KJ = tied.KT = tied.KJD = tied.KS = tied.KDE = tied.KSE = tied.KLAT = tied.KLON = tied.KEFF = 0;
         Check(tied);
         auto empty = config;
         empty.MAXT = empty.MINT - 1;
@@ -314,12 +410,12 @@ int main(int argc, char** argv)
         std::cout << "PASS: stopping boundary conditions, parallel determinism, endpoint interpolation, stationary holds, and invalid stop targets\n";
         if (argc > 1 && std::string(argv[1]) == "--benchmark") {
             Frenet_plan planner(config, 0.02);
-            const auto serial = MedianMilliseconds([&] { return SerialSampling(config, 0.8, 0.15, 0.01, -0.002, 5.0); });
-            std::cout << "Candidates: " << SerialSampling(config, 0.8, 0.15, 0.01, -0.002, 5.0).size()
+            const auto serial = MedianMilliseconds([&] { return SerialSampling(config, 5.0, 0.8, 0.0, 0.15, 0.01, -0.002); });
+            std::cout << "Candidates: " << SerialSampling(config, 5.0, 0.8, 0.0, 0.15, 0.01, -0.002).size()
                       << ", serial median: " << serial << " ms\n";
             for (const std::size_t threads : {1, 2, 4, 8, 16}) {
                 tbb::global_control limit(tbb::global_control::max_allowed_parallelism, threads);
-                const auto parallel = MedianMilliseconds([&] { return planner.SpatialDomainSamplingPaths(0.8, 0.15, 0.01, -0.002, 5.0); });
+                const auto parallel = MedianMilliseconds([&] { return planner.SpatialDomainSamplingPaths(5.0, 0.8, 0.0, 0.15, 0.01, -0.002); });
                 std::cout << threads << " thread(s): " << parallel << " ms, speedup " << serial / parallel << "x\n";
             }
         }

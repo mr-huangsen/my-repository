@@ -2,7 +2,6 @@
 #include "datapool.h"
 #include "igv_msgs/msg/control_information.hpp"
 #include "igv_msgs/msg/relay_control.hpp"
-#include "common/differential_tracker.h"
 #include <chrono>
 #include <cmath>
 #include <numeric>
