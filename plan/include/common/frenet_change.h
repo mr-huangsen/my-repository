@@ -4,6 +4,7 @@
 #include <sstream>
 #include <iomanip>
 #include <vector>
+#include <limits>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -12,6 +13,19 @@
 #include "common/sample_curves.h"
 
 namespace frenet_change{
+
+struct SLBoundary {
+    double min_s = std::numeric_limits<double>::infinity();
+    double max_s = -std::numeric_limits<double>::infinity();
+    double min_l = std::numeric_limits<double>::infinity();
+    double max_l = -std::numeric_limits<double>::infinity();
+};
+
+// 使用样条弧长作为统一的 s 坐标，包含参考线终点。
+LocalTrajectory SampleReference(Spline2D& spline);
+bool ProjectToSL(double x, double y, const LocalTrajectory& reference, double& s, double& l);
+bool BoxSLBoundary(const Obstacle& box, const LocalTrajectory& reference, SLBoundary& boundary);
+
 
 double CalcDist(double x1, double y1, double x2, double y2);
 

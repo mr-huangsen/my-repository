@@ -6,7 +6,7 @@ template <typename T>
 T DeclarePlanParameter(const rclcpp::Node::SharedPtr& node, const YAML::Node& section,
                        const std::string& group, const std::string& name, T default_value)
 {
-    const auto value = section[name];
+    const auto value = section ? section[name] : YAML::Node(YAML::NodeType::Undefined);
     return node->declare_parameter<T>(group + "." + name,
                                       value ? value.as<T>() : default_value);
 }
@@ -37,14 +37,33 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
 
     plan_type = DeclarePlanParameter<int>(nh, algorithm, "algorithm", "plan_type", 1);
     LOG_INFO("algorithm.plan_type = {}", plan_type);
-    L = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "L", 1.45);
-    LOG_INFO("algorithm.L = {}", L);
-    currect_position.l = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "l", 2.0);
-    LOG_INFO("algorithm.l = {}", currect_position.l);
-    currect_position.w = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "w", 1.0);
-    LOG_INFO("algorithm.w = {}", currect_position.w);
-    currect_position.h = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "h", 1.8);
-    LOG_INFO("algorithm.h = {}", currect_position.h);
+    const auto load = [&](const YAML::Node& section, const char* group, const char* name, auto& field) {
+        field = DeclarePlanParameter(nh, section, group, name, field);
+        LOG_INFO("{}.{} = {}", group, name, field);
+    };
+
+    VehicleParam& vehicle = currect_position;
+    load(algorithm, "algorithm", "length", vehicle.length);
+    load(algorithm, "algorithm", "width", vehicle.width);
+    load(algorithm, "algorithm", "height", vehicle.height);
+    load(algorithm, "algorithm", "wheelbase", vehicle.wheelbase);
+    load(algorithm, "algorithm", "lf", vehicle.lf);
+    load(algorithm, "algorithm", "lr", vehicle.lr);
+    for (double dimension : {vehicle.length, vehicle.width, vehicle.height, vehicle.wheelbase}) {
+        if (!std::isfinite(dimension) || dimension <= 0) {
+            throw std::invalid_argument("Vehicle dimensions and wheelbase must be finite and positive");
+        }
+    }
+    if (!std::isfinite(vehicle.lf) || !std::isfinite(vehicle.lr) || vehicle.lf < 0 || vehicle.lr < 0 ||
+        vehicle.frontExtent() <= 0 || vehicle.rearExtent() <= 0) {
+        throw std::invalid_argument("Invalid algorithm.lf or algorithm.lr");
+    }
+    if (std::abs(vehicle.lf + vehicle.lr - vehicle.wheelbase) > 1e-3) {
+        LOG_WARN("algorithm.wheelbase ({}) differs from lf + lr ({})",
+                 vehicle.wheelbase, vehicle.lf + vehicle.lr);
+    }
+    emplan_config_.vehicle = vehicle;
+    lattic_config.vehicle = vehicle;
     distance_forward = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "distance_forward", 30.0);
     LOG_INFO("algorithm.distance_forward = {}", distance_forward);
     distance_back = DeclarePlanParameter<double>(nh, algorithm, "algorithm", "distance_back", 15.0);
@@ -115,6 +134,65 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
     lattic_config.KEFF = DeclarePlanParameter<double>(nh, lattic, "lattic", "KEFF", 0.0);
     LOG_INFO("lattic.KEFF = {}", lattic_config.KEFF);
 
+    // 旧的 plan.yaml 可省略 emplan，缺省值由 EmplanConfig.h 提供。
+    const auto emplan = plan_config["emplan"] ? plan_config["emplan"] : YAML::Node(YAML::NodeType::Map);
+    if (!emplan.IsMap()) throw std::runtime_error("Expected plan.emplan map");
+    // 优先读取 emplan.lat，兼容旧文件直接放在 emplan 下的 dp、qp。
+    const auto lat = emplan["lat"] ? emplan["lat"] : emplan;
+    if (!lat.IsMap()) throw std::runtime_error("Expected plan.emplan.lat map");
+    const auto dp = lat["dp"];
+    if (dp && !dp.IsMap()) throw std::runtime_error("Expected plan.emplan.lat.dp map");
+    load(dp, "emplan.lat.dp", "rows", emplan_config_.lat.dp.rows);
+    load(dp, "emplan.lat.dp", "cols", emplan_config_.lat.dp.cols);
+    load(dp, "emplan.lat.dp", "sample_s", emplan_config_.lat.dp.sample_s);
+    load(dp, "emplan.lat.dp", "sample_l", emplan_config_.lat.dp.sample_l);
+    load(dp, "emplan.lat.dp", "w_cost_obs", emplan_config_.lat.dp.w_cost_obs);
+    load(dp, "emplan.lat.dp", "w_cost_dl", emplan_config_.lat.dp.w_cost_dl);
+    load(dp, "emplan.lat.dp", "w_cost_ddl", emplan_config_.lat.dp.w_cost_ddl);
+    load(dp, "emplan.lat.dp", "w_cost_dddl", emplan_config_.lat.dp.w_cost_dddl);
+    load(dp, "emplan.lat.dp", "w_cost_ref", emplan_config_.lat.dp.w_cost_ref);
+    const auto qp = lat["qp"];
+    if (qp && !qp.IsMap()) throw std::runtime_error("Expected plan.emplan.lat.qp map");
+    load(qp, "emplan.lat.qp", "size", emplan_config_.lat.qp.size);
+    load(qp, "emplan.lat.qp", "w_cost_dl", emplan_config_.lat.qp.w_cost_dl);
+    load(qp, "emplan.lat.qp", "w_cost_ddl", emplan_config_.lat.qp.w_cost_ddl);
+    load(qp, "emplan.lat.qp", "w_cost_dddl", emplan_config_.lat.qp.w_cost_dddl);
+    load(qp, "emplan.lat.qp", "w_cost_ref", emplan_config_.lat.qp.w_cost_ref);
+    load(qp, "emplan.lat.qp", "w_cost_center", emplan_config_.lat.qp.w_cost_center);
+    load(qp, "emplan.lat.qp", "w_cost_end_l", emplan_config_.lat.qp.w_cost_end_l);
+    load(qp, "emplan.lat.qp", "w_cost_end_dl", emplan_config_.lat.qp.w_cost_end_dl);
+    load(qp, "emplan.lat.qp", "w_cost_end_ddl", emplan_config_.lat.qp.w_cost_end_ddl);
+    load(qp, "emplan.lat.qp", "delta_dl_max", emplan_config_.lat.qp.delta_dl_max);
+    load(qp, "emplan.lat.qp", "delta_ddl_max", emplan_config_.lat.qp.delta_ddl_max);
+    load(qp, "emplan.lat.qp", "dl_max", emplan_config_.lat.qp.dl_max);
+    load(qp, "emplan.lat.qp", "ddl_max", emplan_config_.lat.qp.ddl_max);
+
+    const auto lon = emplan["lon"];
+    if (lon && !lon.IsMap()) throw std::runtime_error("Expected plan.emplan.lon map");
+    auto& speed = emplan_config_.lon;
+    speed.control_cycle = control_cycle;
+    load(lon, "emplan.lon", "dt", speed.dt);
+    load(lon, "emplan.lon", "steps", speed.steps);
+    load(lon, "emplan.lon", "obstacle_substeps", speed.obstacle_substeps);
+    load(lon, "emplan.lon", "buffer_l", speed.buffer_l);
+    load(lon, "emplan.lon", "buffer_s", speed.buffer_s);
+    load(lon, "emplan.lon", "target_speed", speed.target_speed);
+    load(lon, "emplan.lon", "max_speed", speed.max_speed);
+    load(lon, "emplan.lon", "max_accel", speed.max_accel);
+    load(lon, "emplan.lon", "max_decel", speed.max_decel);
+    load(lon, "emplan.lon", "max_jerk", speed.max_jerk);
+    load(lon, "emplan.lon", "sample_s", speed.sample_s);
+    load(lon, "emplan.lon", "sample_v", speed.sample_v);
+    load(lon, "emplan.lon", "sample_a", speed.sample_a);
+    load(lon, "emplan.lon", "dp_w_speed", speed.dp_w_speed);
+    load(lon, "emplan.lon", "dp_w_accel", speed.dp_w_accel);
+    load(lon, "emplan.lon", "dp_w_jerk", speed.dp_w_jerk);
+    load(lon, "emplan.lon", "qp_point_size", speed.qp_point_size);
+    load(lon, "emplan.lon", "qp_w_s", speed.qp_w_s);
+    load(lon, "emplan.lon", "qp_w_speed", speed.qp_w_speed);
+    load(lon, "emplan.lon", "qp_w_accel", speed.qp_w_accel);
+    load(lon, "emplan.lon", "qp_w_jerk", speed.qp_w_jerk);
+
     //ilqr
     cilqr_config.dt = nh->declare_parameter<double>("delta_t", 0.1);
     LOG_INFO("ilqr delta_t = {}", cilqr_config.dt);
@@ -171,11 +249,11 @@ DataPool::DataPool(rclcpp::Node::SharedPtr nh):nh(nh){
     cilqr_config.accept_step_threshold = nh->declare_parameter<double>("accept_step_threshold", 0.5);
     LOG_INFO("ilqr accept_step_threshold = {}", cilqr_config.accept_step_threshold);
 
-    cilqr_config.wheelbase = L;
+    cilqr_config.wheelbase = vehicle.wheelbase;
     LOG_INFO("ilqr wheelbase = {}", cilqr_config.wheelbase);
-    cilqr_config.width = currect_position.w;
+    cilqr_config.width = vehicle.width;
     LOG_INFO("ilqr width = {}", cilqr_config.width);
-    cilqr_config.length = currect_position.l;
+    cilqr_config.length = vehicle.length;
     LOG_INFO("ilqr length = {}", cilqr_config.length);
     cilqr_config.velo_max = nh->declare_parameter<double>("velo_max", 1.5);
     LOG_INFO("ilqr velo_max = {}", cilqr_config.velo_max);

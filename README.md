@@ -1,6 +1,6 @@
 # IGV 规划与控制
 
-基于 ROS 2 的车辆局部轨迹规划与跟踪控制工程，包含自定义消息、Lattice/CILQR 规划、LQR/MPC/纯跟踪控制，以及 Gazebo 仿真示例。
+基于 ROS 2 的车辆局部轨迹规划与跟踪控制工程，包含自定义消息、Lattice/CILQR/EM 规划、LQR/MPC/纯跟踪控制，以及 Gazebo 仿真示例。
 
 本文中的命令均在**工作区根目录**执行，即包含 `src/` 和 `sim_examples/` 的目录。新开终端时，需要重新加载 ROS 和工作区环境。
 
@@ -12,7 +12,7 @@
 │   ├── igv_msgs/                 # 定位、轨迹、控制和障碍物消息
 │   ├── plan/
 │   │   ├── src/                  # 数据接收、规划流程及节点入口
-│   │   ├── plan_type_src/        # Lattice、CILQR 等算法源码
+│   │   ├── plan_type_src/        # Lattice、CILQR、EM 算法源码
 │   │   ├── common/               # 坐标转换、几何、平滑及 QP 求解
 │   │   ├── config/               # plan.yaml、ilqr.yaml
 │   │   ├── launch/               # 规划调试和测试启动文件
@@ -220,7 +220,7 @@ Twist.angular.z = control_result.speed × tan(delta) / L
 
 | 文件 | 主要内容 |
 | --- | --- |
-| [plan.yaml](plan/config/plan.yaml) | 普通 YAML，`plan.algorithm` 存放通用及车辆参数，`plan.lattic` 存放 Lattice 参数 |
+| [plan.yaml](plan/config/plan.yaml) | 普通 YAML，`plan.algorithm` 存放通用及车辆参数，`plan.lattic` 存放 Lattice 参数，`plan.emplan` 存放 EM 横向与纵向规划参数 |
 | [ilqr.yaml](plan/config/ilqr.yaml) | CILQR 时域、权重、约束、求解方式和车辆模型 |
 | [control.yaml](control/config/control.yaml) | 控制算法、车辆参数、轨迹匹配、横纵向增益、MPC 权重及停车参数 |
 | [compensation.yaml](control/config/compensation.yaml) | 制造精度转角补偿，`manufacturing_accuracy_compensation` 单位为度 |
@@ -231,17 +231,24 @@ Twist.angular.z = control_result.speed × tan(delta) / L
 plan:
   algorithm:
     plan_type: 1
-    L: 1.5114
-    sample_point_number: 150
+    wheelbase: 1.5114
+    length: 2.111
+    width: 1.400
+    height: 0.784
+    lf: 0.5543
+    lr: 0.9571
+    sample_point_number: 250
   lattic:
     TARGET_SPEED: 1.5
 ```
 
-节点会将这些配置注册为 `algorithm.*`、`lattic.*` ROS 参数，命令行同名参数可覆盖文件值，例如 `-p lattic.TARGET_SPEED:=2.0`。未填写的字段使用代码默认值；文件必须包含 `plan.algorithm`、`plan.lattic` 两个映射。`ilqr.yaml` 继续使用 ROS 参数文件格式；CILQR 的轴距、宽度和长度统一取自 `plan.algorithm` 中的 `L`、`w`、`l`。
+节点会将这些配置注册为 `algorithm.*`、`lattic.*`、`emplan.lat.dp.*`、`emplan.lat.qp.*` 和 `emplan.lon.*` ROS 参数。命令行同名参数可覆盖文件值，例如 `-p lattic.TARGET_SPEED:=2.0`。文件必须包含 `plan.algorithm`、`plan.lattic` 两个映射，未填写的字段使用代码默认值。`ilqr.yaml` 继续使用 ROS 参数文件格式。CILQR 的轴距、宽度和长度取自 `plan.algorithm` 中的 `wheelbase`、`width`、`length`。
+
+车辆几何参数单位为 m，`lf`、`lr` 分别表示定位参考点到前轴、后轴的距离，两者之和应等于 `wheelbase`。EM 和 Lattice 按前后悬等长计算车身包络。当前参考点到车头为 0.8541 m，到车尾为 1.2569 m。二维碰撞检测使用地面轮廓，`height` 保存为车辆高度。控制端轴距仍使用 `control.yaml` 中的 `L`。
 
 主要选择项：
 
-- `algorithm.plan_type`：`1` 为 Lattice，`2` 为 CILQR。
+- `algorithm.plan_type` 可选 `1`（默认 Lattice）、`2`（CILQR）或 `3`（EM 横向 SL 和纵向 ST 规划）。
 - `algorithm.sample_point_number`：参考线及道路边界的切片点数。
 - `lattic.sample_type`：`0` 为横纵向终点对齐的空间采样，`1` 为独立空间采样后组合，`2` 为时间域采样。
 - `control_alg_type`：`0` 为 LQR，`1` 为 MPC，`2` 为纯跟踪。
@@ -250,6 +257,43 @@ plan:
 - `Hp`、`Hu`：MPC 预测视界与控制视界；Q/R 数组需符合构造函数中的尺寸检查。
 
 数据池会在启动时逐项打印已读取参数，控制端也会打印完整的 Q/R 数组。参数在构造函数中读取，修改运行参数后需重启相应节点才能更新内部配置。YAML 中存在的字段不一定都被当前 C++ 流程使用，具体以 `declare_parameter` 和后续引用为准；例如规划定时器当前直接使用 `run_dt=0.1`。
+
+### EM 横纵向规划
+
+可将 `plan.yaml` 中的 `plan.algorithm.plan_type` 设为 `3`，也可以在工作区根目录临时启动 EM 分支。
+
+```bash
+ros2 run plan plan_node --ros-args \
+  -p plan_config:=src/plan/config/plan.yaml \
+  -p algorithm.plan_type:=3 -p use_sim_time:=true
+```
+
+1. [EmPlanner::run](plan/plan_type_src/emplan/emplan.cpp) 向横纵向规划传入同一帧障碍物。数据池从 `/obstacles/boxes` 的位姿与尺寸生成包围盒，按速度阈值分类。无效尺寸在接收时过滤。
+2. [LatPlan::Run](plan/plan_type_src/emplan/latplan.cpp) 将道路边界和静态障碍物投影到参考线，在 SL 空间通过 DP 选择绕行方向，再用 QP 优化横向路径。参数分别位于 `plan.emplan.lat.dp` 和 `plan.emplan.lat.qp`。
+3. [LonPlan::Run](plan/plan_type_src/emplan/lonplan.cpp) 用 `Spline2D` 平滑横向路径，按匀速模型预测动态障碍物，将横向有交互的时间片写入 ST 图。DP 搜索可行速度曲线，QP 优化距离、速度和加速度。参数位于 `plan.emplan.lon`，默认每列 0.5 s，共 12 个区间，时域为 6 s。
+4. 轨迹按 `algorithm.control_cycle` 插值，经公共拼接流程发布到 `/trajectory_path`。任一阶段无可行解时，沿用规划失败停车流程。
+
+#### 待验证方案：ST 规划失败时沿用上一帧轨迹
+
+当前规划失败时，[plan.cpp](plan/src/plan.cpp) 会清空上一帧轨迹并发送 `flag_stop = 2`。即使下一帧恢复正常，控制端也可能因短暂失去跟踪目标而减速。
+
+建议在 EM 迭代模式下保留上一帧成功规划的轨迹。若本帧已检查上一帧剩余轨迹，**未生成虚拟障碍物，且横向规划成功、纵向 ST 规划失败**，可考虑将上一帧尚未执行的轨迹段通过 `/trajectory_path` 发给控制端继续跟踪。下一帧仍正常规划，成功后切换到新轨迹。
+
+未生成虚拟障碍物只作为复用的初筛条件。复用前应按当前时间剔除已执行的点，确认剩余轨迹可衔接当前车况，并用最新障碍物预测和道路边界重新检查。若已生成虚拟障碍物、没有有效剩余轨迹或复查未通过，则沿用现有失败停车流程。
+
+#### 规划日志排查
+
+在同一次运行的日志中搜索 `plan_failed`，再按 `frame` 找到对应的 `plan_timing`。输入缺失或定位超时会在进入算法前返回，耗时直接记录在 `plan_failed`。到达终点记为 `status=arrived`。
+
+| 字段 | 含义 |
+|---|---|
+| `cycle_ms` | 从回调开始到发布结束，包括输入准备、算法和拼接、轨迹日志及发布 |
+| `prepare_ms`、`plan_ms`、`post_ms` | 上述三段的耗时。以下 EM 子阶段均包含在 `plan_ms` 内 |
+| `classify_ms`、`lat_project_filter_ms`、`lon_st_graph_ms` | 动静分类、边界与静态障碍物并行投影和筛选、动态障碍物预测到 ST 建图 |
+| `lat_ms`、`lon_ms` | 横向和纵向总耗时。各自的 `*_dp_ms`、`*_qp_ms` 已包含在内 |
+| `static_kept`、`st_blocks` | 进入横向规划的静态障碍物数、合并后的 ST 占用块数 |
+
+耗时用单调时钟测量，单位为毫秒，`-1` 表示该阶段未执行。若 `reason=lon.dp`，查看无解列 `col` 和该列三类候选淘汰数。若 `reason=lat.qp` 或 `lon.qp`，先看求解器状态、迭代次数及原始和对偶残差。出现 `start_conflict` 时，固定起点的对应部位已超出横向走廊。
 
 ### 空间采样并行化
 
@@ -275,7 +319,7 @@ build/plan/spatial_sampling_test --benchmark
 
 `lattic_plan.cpp` 的 `check_collision` 对静态障碍物保留“寻找轨迹上距离障碍物中心最近的点，再进行 OBB 相交检测”的流程。未知类型也使用这一流程。
 
-动态障碍物采用离散 SLT（s-l-t）检测：在每个轨迹采样时刻，使用 `p(t)=p_observed+v*(t_trajectory_start-t_observed+t_relative)` 预测其 XY 位置，保持朝向和尺寸不变，不使用加速度。自车及预测障碍物的矩形轮廓投影到同一条本轮参考线，s、l 两个区间都重叠时判为碰撞。参考线和矩形边缘均以 0.2 m 间距采样，端部沿切线外推；外接圆分离时直接排除，减少投影开销。车身尺寸沿用静态检测的 2.2 m × 1.8 m。
+动态障碍物采用离散 SLT（s-l-t）检测：在每个轨迹采样时刻，使用 `p(t)=p_observed+v*(t_trajectory_start-t_observed+t_relative)` 预测其 XY 位置，保持朝向和尺寸不变，不使用加速度。自车及预测障碍物的矩形轮廓投影到同一条本轮参考线，s、l 两个区间都重叠时判为碰撞。参考线和矩形边缘均以 0.2 m 间距采样，端部沿切线外推；外接圆分离时直接排除，减少投影开销。静态和动态检测共用 `plan.algorithm` 中的车身尺寸。
 
 普通与停车轨迹的插值均保留实际相对时间。`generate_target_course` 在原有采样中填充 `smooth_path` 的 x/y/s，参考线随后以常量引用经 `run → frenet_optimal_planning → get_optimal_path → check_collision` 传递，碰撞检查不再重新生成参考线；主规划流程同时传入规划起点的时间。直接调用 `check_collision` 检查动态障碍物时，也需传入含 x/y/s 的参考线。可选的轨迹起始时间及障碍物观测时间单位均为微秒；缺少时间基准时，障碍物位置按轨迹起始时刻解释。
 
@@ -316,7 +360,7 @@ rviz2 -d src/plan/rviz2/plan.rviz
 
 ## 当前实现边界
 
-- `plan` 已接收箱体障碍物，Lattice 分支将其用于规划；CILQR 分支当前传入的障碍物预测列表仍为空，道路边界也使用固定值，不能将它视为与 Lattice 等效的避障接入。
+- `plan` 已接收箱体障碍物，Lattice 和 EM 分支均将其用于规划。CILQR 分支当前传入的障碍物预测列表仍为空，道路边界也使用固定值。
 - `/local_costmap` 已被数据池接收，但当前主规划流程尚未将其用于栅格碰撞检查；仿真脚本也不生成该地图。
 - 参考线回调会读取前两个点来向起点后方补点，外部参考线输入需至少包含两个点。
 - 控制端部分轨迹异常检查目前只记录 `path_check` 和日志，仍返回通过；状态告警并不全部代表轨迹已被拒绝。

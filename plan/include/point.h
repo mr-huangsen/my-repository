@@ -5,11 +5,19 @@
 #include <optional>
 #include <Eigen/Dense>
 
-class VehicleParam{
-    public:
-    double l; //长
-    double w; //宽
-    double h; //高
+struct VehicleParam {
+    // 与 plan.algorithm 对齐，单位 m。FrenetPathPoint::l 只表示横向偏移。
+    double length = 2.111;
+    double width = 1.400;
+    double height = 0.784;
+    double wheelbase = 1.5114;
+    double lf = 0.5543;
+    double lr = 0.9571;
+
+    // 前后悬等长。定位参考点在两轴之间，包围盒中心沿车头方向的偏移为 (lf - lr) / 2。
+    double centerOffset() const { return (lf - lr) * 0.5; }
+    double frontExtent() const { return length * 0.5 + centerOffset(); }
+    double rearExtent() const { return length * 0.5 - centerOffset(); }
 };
 
 class CartesianPathPoint: public VehicleParam{
@@ -20,7 +28,7 @@ class CartesianPathPoint: public VehicleParam{
         double z;
         double yaw; 
         double cur;    
-        uint64_t time;
+        uint64_t time = 0;
         CartesianPathPoint()
         {
             x = 0;
@@ -111,7 +119,7 @@ public:
         ObsStatus obs_status = untreated;   //  障碍物处理状态
         FrenetPathPoint center; // 中心点
         FrenetPathPoint halfExtents; // 半边长   x:长 y：宽
-        float rotation; // 旋转角度，弧度                      
+        float rotation = 0; // 旋转角度，弧度                      
         std::vector<FrenetPathPoint> collision_box;
         Eigen::Vector3d velocity = Eigen::Vector3d::Zero(); // 障碍物速度，map，m/s
         Eigen::Vector3d acceleration = Eigen::Vector3d::Zero(); // 障碍物加速度，map，m/s^2
@@ -151,4 +159,5 @@ struct LatticConfig
     double KCAC;
     double KEFF;
     int sample_type;
+    VehicleParam vehicle;
 };

@@ -37,9 +37,7 @@
     #vehicle:
     reference_point: "rear_center"
     target_velocity: 1.5
-    wheelbase: 1.5114
-    width: 1.400
-    length: 2.111
+    # 轴距和车身尺寸统一从 plan.yaml 的 plan.algorithm 读取。
     velo_max: 5.0
     velo_min: 0.0
     yaw_lim: 1.57

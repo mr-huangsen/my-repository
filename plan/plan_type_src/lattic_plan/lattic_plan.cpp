@@ -1,8 +1,10 @@
+//在路径插值的时候，正常来说获取到采样路径时，先以规划频率进行插值做路径检查，降低路径复杂度，以进行更快的计算，获取最优路径
+//在获取到最优的路径后，再以控制频率进行插值，让控制器去跟踪。
+//这边偷懒了，直接以控制频率进行插值，再做检查，没有进行第二次的控制频率插值。
 #include "lattic_plan/lattic_plan.hpp"
 #include <tbb/parallel_for.h>
 #include <utility>
 #include <algorithm>
-#include <array>
 #include <limits>
 #define M_PI 3.14159265358979323846
 
@@ -20,82 +22,8 @@ double norm_angle(double angle)
     return angle;
 }
 
-struct SLBoundary {
-    double min_s = std::numeric_limits<double>::infinity();
-    double max_s = -std::numeric_limits<double>::infinity();
-    double min_l = std::numeric_limits<double>::infinity();
-    double max_l = -std::numeric_limits<double>::infinity();
-};
-
-bool ProjectToSL(double x, double y, const LocalTrajectory& reference, double& s, double& l)
-{
-    double closest_distance = std::numeric_limits<double>::infinity();
-    bool found = false;
-    for (std::size_t i = 0; i + 1 < reference.size(); ++i) {
-        const auto& a = reference[i];
-        const auto& b = reference[i + 1];
-        const double dx = b.x - a.x, dy = b.y - a.y;
-        const double length_squared = dx * dx + dy * dy;
-        if (length_squared <= 1e-12) {
-            continue;
-        }
-        const double raw_ratio = ((x - a.x) * dx + (y - a.y) * dy) / length_squared;
-        const double ratio = std::clamp(raw_ratio, 0.0, 1.0);
-        const double error_x = x - a.x - ratio * dx;
-        const double error_y = y - a.y - ratio * dy;
-        const double distance = error_x * error_x + error_y * error_y;
-        if (distance < closest_distance) {
-            closest_distance = distance;
-            // 车身可伸出局部参考线端点，端部沿切线外推，避免 s 被截断。
-            const double projection_ratio = (i == 0 && raw_ratio < 0.0) ||
-                                            (i + 2 == reference.size() && raw_ratio > 1.0)
-                                                ? raw_ratio : ratio;
-            s = a.s + projection_ratio * (b.s - a.s);
-            l = (dx * (y - a.y) - dy * (x - a.x)) / std::sqrt(length_squared);
-            found = true;
-        }
-    }
-    return found && std::isfinite(s) && std::isfinite(l);
-}
-
-bool BoxSLBoundary(const OBB& box, const LocalTrajectory& reference, SLBoundary& boundary)
-{
-    const auto add = [&](double x, double y) {
-        double s, l;
-        if (!ProjectToSL(x, y, reference, s, l)) {
-            return false;
-        }
-        boundary.min_s = std::min(boundary.min_s, s);
-        boundary.max_s = std::max(boundary.max_s, s);
-        boundary.min_l = std::min(boundary.min_l, l);
-        boundary.max_l = std::max(boundary.max_l, l);
-        return true;
-    };
-    if (!add(box.center.x, box.center.y)) {
-        return false;
-    }
-    const double c = std::cos(box.rotation), s = std::sin(box.rotation);
-    const std::array<std::pair<double, double>, 4> corners = {{
-        {-box.halfExtents.x, -box.halfExtents.y}, {box.halfExtents.x, -box.halfExtents.y},
-        {box.halfExtents.x, box.halfExtents.y}, {-box.halfExtents.x, box.halfExtents.y}}};
-    for (std::size_t edge = 0; edge < corners.size(); ++edge) {
-        const auto& a = corners[edge];
-        const auto& b = corners[(edge + 1) % corners.size()];
-        const int intervals = std::max(1, static_cast<int>(std::ceil(
-            std::hypot(b.first - a.first, b.second - a.second) / 0.2)));
-        // 曲线上四角投影不能完整描述车身，因此同时采样矩形边缘。
-        for (int i = 0; i < intervals; ++i) {
-            const double ratio = static_cast<double>(i) / intervals;
-            const double local_x = a.first + ratio * (b.first - a.first);
-            const double local_y = a.second + ratio * (b.second - a.second);
-            if (!add(box.center.x + c * local_x - s * local_y,
-                     box.center.y + s * local_x + c * local_y)) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
+using frenet_change::SLBoundary;
+using frenet_change::BoxSLBoundary;
 
 double CruiseDistanceCost(const Eigen::VectorXd& s, double weight)
 {
@@ -119,6 +47,18 @@ bool IsForwardStop(double distance, double speed, double accel, double duration)
     return true;
 }
 
+// 路径点位于定位参考点。碰撞和车道边界检查统一使用车身几何中心。
+void SetVehicleBox(OBB& box, const VehicleParam& vehicle, const Frenet_path& path, Eigen::Index i)
+{
+    const double yaw = path.yaw(i);
+    box.rotation = yaw;
+    box.center.x = path.x(i) + vehicle.centerOffset() * std::cos(yaw);
+    box.center.y = path.y(i) + vehicle.centerOffset() * std::sin(yaw);
+    box.halfExtents.x = vehicle.length * 0.5;
+    box.halfExtents.y = vehicle.width * 0.5;
+    box.halfExtents.z = vehicle.height * 0.5;
+}
+
 bool Overlaps(const SLBoundary& a, const SLBoundary& b)
 {
     return a.min_s <= b.max_s && b.min_s <= a.max_s &&
@@ -129,6 +69,7 @@ bool Overlaps(const SLBoundary& a, const SLBoundary& b)
 
 Frenet_plan::Frenet_plan(LatticConfig l_c, double con_cyc)
 {
+    vehicle = l_c.vehicle;
     MAX_SPEED = l_c.MAX_SPEED; 
     MAX_SPEED_LAT = l_c.MAX_SPEED_LAT; 
     MAX_ACCEL = l_c.MAX_ACCEL;  
@@ -205,34 +146,15 @@ Frenet_plan::generate_target_course(std::vector<double> &x, std::vector<double> 
     std::vector<double>ry;
     std::vector<double> ryaw;
     std::vector<double> rk;
-    // 同一次采样同时保存可视化/碰撞投影用的参考线，沿用样条的 s 参数。
-    smooth_path.clear();
-    for(double i_s = 0; i_s < csp.s.at(csp.s.size() - 1); i_s += 0.2){
-        auto ixy = csp.CalcPosition(i_s);
-        auto ix = ixy.first;
-        auto iy = ixy.second;
-        rx.push_back(ix);
-        ry.push_back(iy);
-        ryaw.push_back(csp.CalcYaw(i_s));
-        rk.push_back(csp.CalcCurvature(i_s));
-        smooth_path.emplace_back();
-        auto& point = smooth_path.back();
-        point.x = ix;
-        point.y = iy;
-        point.s = i_s;
-        point.yaw = ryaw.back();
-        point.cur = rk.back();
+    smooth_path = frenet_change::SampleReference(csp);
+    // 保持原 Frenet 转换数组不含末点，投影与可视化使用含末点的 smooth_path。
+    for (std::size_t i = 0; i + 1 < smooth_path.size(); ++i) {
+        const auto& point = smooth_path[i];
+        rx.push_back(point.x);
+        ry.push_back(point.y);
+        ryaw.push_back(point.yaw);
+        rk.push_back(point.cur);
     }
-    // 原有 Frenet 转换数组保持不变；共享参考线补齐样条端点用于轮廓投影。
-    const double end_s = csp.s.back();
-    const auto end_xy = csp.CalcPosition(end_s);
-    smooth_path.emplace_back();
-    auto& endpoint = smooth_path.back();
-    endpoint.x = end_xy.first;
-    endpoint.y = end_xy.second;
-    endpoint.s = end_s;
-    endpoint.yaw = csp.CalcYaw(end_s);
-    endpoint.cur = csp.CalcCurvature(end_s);
     return std::make_tuple(rx, ry, ryaw, rk, csp);
 }
 
@@ -651,36 +573,24 @@ Frenet_plan::TimeDomainSamplingPaths(
 Frenet_path Frenet_plan::get_optimal_path(std::priority_queue<Frenet_path, std::vector<Frenet_path>, CompareCost> fplist, Spline2D& csp,
     LocalTrajectory left_bound, LocalTrajectory right_bound, ObstacleGroup obstacle_group,
     const LocalTrajectory& reference_line, std::optional<std::uint64_t> trajectory_start_time)
-    {
-        auto bestpath = Frenet_path();        
-        while (!fplist.empty())
-        {
-            auto path = fplist.top();
-            double t1 = nowSeconds();
-            path = trajectory_interp(path);
-            if(calc_global_paths(path, csp))
-            {
-                double calc_global_paths_time = nowSeconds();
-                if(check_paths(path, left_bound, right_bound, obstacle_group, reference_line, trajectory_start_time))
-                {
-                    bestpath  =  path;
-                    LOG_INFO("get optimal_path!");
-                    break;
-                }
-            }else{
-                bestpath.valid = false;
-                break;
-            }
-            
-            fplist.pop();
+{
+    // 短参考线末端可能只能容纳部分候选，越界时继续检查队列中的短轨迹。
+    while (!fplist.empty()) {
+        auto path = fplist.top();
+        fplist.pop();
+        path = trajectory_interp(path);
+        if (path.s.size() == 0 || !path.s.allFinite() || path.s.minCoeff() < csp.s.front() ||
+            path.s.maxCoeff() > csp.s.back()) continue;
+        if (calc_global_paths(path, csp) &&
+            check_paths(path, left_bound, right_bound, obstacle_group, reference_line, trajectory_start_time)) {
+            LOG_INFO("get optimal_path!");
+            return path;
         }
-        if(fplist.empty())
-        {
-            bestpath.valid = false;
-        }
-        return bestpath;
-                
     }
+    Frenet_path invalid;
+    invalid.valid = false;
+    return invalid;
+}
 
 Frenet_path Frenet_plan::trajectory_interp(Frenet_path &path)
 {
@@ -913,8 +823,6 @@ bool Frenet_plan::check_collision(const Frenet_path& fp, const ObstacleGroup& ob
     }
 
     OBB car;
-    car.halfExtents.x = 1.1; // 保持当前静态 OBB 检测使用的车辆尺寸。
-    car.halfExtents.y = 0.9;
     std::vector<SLBoundary> ego_boundaries(static_cast<std::size_t>(count));
     std::vector<bool> ego_boundary_ready(static_cast<std::size_t>(count), false);
     for (const auto& obstacle : obstacle_group) {
@@ -923,16 +831,15 @@ bool Frenet_plan::check_collision(const Frenet_path& fp, const ObstacleGroup& ob
             Eigen::Index closest = 0;
             double min_distance = std::numeric_limits<double>::infinity();
             for (Eigen::Index i = 0; i < count; ++i) {
-                const double distance = std::hypot(fp.x(i) - obstacle.center.x,
-                                                   fp.y(i) - obstacle.center.y);
+                SetVehicleBox(car, vehicle, fp, i);
+                const double distance = std::hypot(car.center.x - obstacle.center.x,
+                                                   car.center.y - obstacle.center.y);
                 if (distance < min_distance) {
                     min_distance = distance;
                     closest = i;
                 }
             }
-            car.center.x = fp.x(closest);
-            car.center.y = fp.y(closest);
-            car.rotation = fp.yaw(closest);
+            SetVehicleBox(car, vehicle, fp, closest);
             if (obb_check->isOBBColliding(car, obstacle)) {
                 LOG_INFO("Static OBB collision, obstacle: {}", obstacle.id);
                 return false;
@@ -947,7 +854,7 @@ bool Frenet_plan::check_collision(const Frenet_path& fp, const ObstacleGroup& ob
             observation_age = (static_cast<double>(*trajectory_start_time) -
                                static_cast<double>(*obstacle.observation_time)) / 1e6;
         }
-        const double combined_radius = std::hypot(car.halfExtents.x, car.halfExtents.y) +
+        const double combined_radius = 0.5 * std::hypot(vehicle.length, vehicle.width) +
                                        std::hypot(obstacle.halfExtents.x, obstacle.halfExtents.y);
         for (Eigen::Index i = 0; i < count; ++i) {
             // 匀速模型：预测包围盒中心，朝向和尺寸不变，不使用加速度。
@@ -956,12 +863,10 @@ bool Frenet_plan::check_collision(const Frenet_path& fp, const ObstacleGroup& ob
             predicted.center.x += obstacle.velocity.x() * prediction_time;
             predicted.center.y += obstacle.velocity.y() * prediction_time;
             // 外接圆分离时可直接排除，避免远处障碍物反复进行 SL 投影。
-            if (std::hypot(fp.x(i) - predicted.center.x, fp.y(i) - predicted.center.y) > combined_radius) {
+            SetVehicleBox(car, vehicle, fp, i);
+            if (std::hypot(car.center.x - predicted.center.x, car.center.y - predicted.center.y) > combined_radius) {
                 continue;
             }
-            car.center.x = fp.x(i);
-            car.center.y = fp.y(i);
-            car.rotation = fp.yaw(i);
             const auto index = static_cast<std::size_t>(i);
             if (!ego_boundary_ready[index]) {
                 if (!BoxSLBoundary(car, reference_line, ego_boundaries[index])) {
@@ -993,11 +898,7 @@ bool Frenet_plan::check_over_bound(Frenet_path &fp, LocalTrajectory left_bound, 
     OBB temp_point;
     for(int i = 0;i<fp.x.size();i++)
     {
-        temp_point.center.x = fp.x(i);
-        temp_point.center.y = fp.y(i);
-        temp_point.rotation = fp.yaw(i);
-        temp_point.halfExtents.x = 1.1;//车半长
-        temp_point.halfExtents.y = 0.9;//车半宽
+        SetVehicleBox(temp_point, vehicle, fp, i);
         if(obb_check->isVehicleCrossingLaneBoundary(temp_point,left_bound))
         {
             return false;//越界，检查没有通过

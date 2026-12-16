@@ -1,5 +1,5 @@
 #include "common/qp_solve.h"
-#include <fmt/ostream.h>
+#include <memory>
 
 QpSolve::QpSolve(){}
 QpSolve::~QpSolve(){}
@@ -7,94 +7,75 @@ QpSolve::~QpSolve(){}
 bool QpSolve::run(Eigen::MatrixXd P,Eigen::VectorXd q,Eigen::MatrixXd A,Eigen::VectorXd l_inf,Eigen::VectorXd u_sup)
 {
 
-    // 2. 转换为 OSQP 所需的数据格式
-    // 设置问题维度
-    int n = P.rows();  // 变量的个数
-    int m = A.rows();  // 约束的个数,
-    Eigen::MatrixXd P_upperTriangular = P.triangularView<Eigen::Upper>();
-    // 将 Eigen 数据转换为 OSQP 格式
-    // 将P、q、A等转换为csc格式矩阵
-    std::vector<c_int> rowind_P,rowind_A;
-    std::vector<c_int> colptr_P,colptr_A;
-    std::vector<c_float> values_P,values_A;
-    createCSC(P_upperTriangular,rowind_P,colptr_P,values_P);
-    createCSC(A,rowind_A,colptr_A,values_A);
-
-    csc *P_csc = csc_matrix(n, n, values_P.size(), values_P.data(), rowind_P.data(), colptr_P.data());  // 将P转换为csc格式
-    c_float* q_x = q.data();
-    csc *A_csc = csc_matrix(m, n, values_A.size(), values_A.data(), rowind_A.data(), colptr_A.data());  // 将A转换为csc格式
-    c_float* l_x = l_inf.data();
-    c_float* u_x = u_sup.data();
-    // print_csc_matrix(P_csc);   
-    // print_csc_matrix(A_csc);
-    // 3. 设置 OSQP 数据结构
-    OSQPData* data = (OSQPData*)malloc(sizeof(OSQPData));
-    data->n = n;
-    data->m = m;
-    data->P = P_csc;
-    data->q = q_x;
-    data->A = A_csc;
-    data->l = l_x;
-    data->u = u_x;
-
-    // 4. 设置求解器设置
-    OSQPSettings *settings =
-      reinterpret_cast<OSQPSettings *>(c_malloc(sizeof(OSQPSettings)));
-    osqp_set_default_settings(settings);
-    // settings->max_iter = max_iter;  
-    settings->max_iter = 1000; 
-    settings->verbose = false; // 输出求解器信息
-    
-
-    // 5. 创建求解器并求解
-    OSQPWorkspace* osqp_work = nullptr;
-    osqp_setup(&osqp_work, data, settings);
-    osqp_solve(osqp_work);
-
-    auto status = osqp_work->info->status_val;
-
-    if (status < 0 || (status != 1 && status != 2)) {
-        LOG_INFO("P: \n{}", fmt::streamed(P.block(0,0,20,20)));
-        LOG_INFO("A: \n{}", fmt::streamed(A.block(0,0,20,20)));
-        LOG_INFO("q: \n{}", fmt::streamed(q.segment(0,20)));
-        LOG_INFO("l_inf: \n{}", fmt::streamed(l_inf.segment(0,20)));
-        LOG_INFO("u_sup: \n{}", fmt::streamed(u_sup.segment(0,20)));
-        LOG_WARN("failed optimization status: {}", osqp_work->info->status);
-        osqp_cleanup(osqp_work);
-        if (data) {
-        if (data->A) c_free(data->A);
-        if (data->P) c_free(data->P);
-        c_free(data);
-        }
-        if (settings)  c_free(settings);  
+    osqp_solution.resize(0);
+    failure_reason.clear();
+    const c_int n = P.rows(), m = A.rows();
+    if (n == 0 || P.cols() != n || q.size() != n || A.cols() != n ||
+        l_inf.size() != m || u_sup.size() != m) {
+        failure_reason = fmt::format("invalid QP dimensions vars={} rows={}", n, m);
         return false;
-    } else if (osqp_work->solution == nullptr) {
-        LOG_WARN("The solution from OSQP is nullptr");
-        osqp_cleanup(osqp_work);
-        if (data) {
-        if (data->A) c_free(data->A);
-        if (data->P) c_free(data->P);
-        c_free(data);
+    }
+    if (!P.allFinite() || !A.allFinite() || !q.allFinite()) {
+        failure_reason = "non-finite QP matrix or cost";
+        return false;
+    }
+    for (c_int i = 0; i < m; ++i) {
+        if (!(l_inf[i] <= u_sup[i])) {
+            failure_reason = fmt::format("invalid QP bounds row={} lower={} upper={}", i, l_inf[i], u_sup[i]);
+            return false;
         }
-        if (settings)  c_free(settings);  
     }
-    // 6. 获取解并输出
-    Eigen::VectorXd solution(n);
-    for (int i = 0; i < n; ++i) {
-        solution(i) = osqp_work->solution->x[i];
+
+    P.triangularView<Eigen::StrictlyLower>().setZero();
+    std::vector<c_int> pi, pp, ai, ap;
+    std::vector<c_float> px, ax;
+    createCSC(P, pi, pp, px);
+    createCSC(A, ai, ap, ax);
+    // CSC 只借用上面各向量的内存，工作区在所有退出路径上先释放。
+    csc hessian{static_cast<c_int>(px.size()), n, n, pp.data(), pi.data(), px.data(), -1};
+    csc constraints{static_cast<c_int>(ax.size()), m, n, ap.data(), ai.data(), ax.data(), -1};
+    OSQPData data{};
+    data.n = n;
+    data.m = m;
+    data.P = &hessian;
+    data.A = &constraints;
+    data.q = q.data();
+    data.l = l_inf.data();
+    data.u = u_sup.data();
+
+    OSQPSettings settings;
+    osqp_set_default_settings(&settings);
+    settings.verbose = false;
+    settings.polish = true;
+    settings.eps_abs = 1e-5;
+    settings.eps_rel = 1e-5;
+    OSQPWorkspace* raw = nullptr;
+    const auto error = osqp_setup(&raw, &data, &settings);
+    std::unique_ptr<OSQPWorkspace, decltype(&osqp_cleanup)> work(raw, osqp_cleanup);
+    if (error || !work) {
+        failure_reason = fmt::format("OSQP setup failed code={}", error);
+        return false;
     }
-    osqp_solution = solution;
-    // 7. 清理资源
-    osqp_cleanup(osqp_work);
-    if (data) {
-    if (data->A) c_free(data->A);
-    if (data->P) c_free(data->P);
-    c_free(data);
+    const auto solve_error = osqp_solve(work.get());
+    if (solve_error || !work->info) {
+        failure_reason = fmt::format("OSQP solve failed code={}", solve_error);
+        return false;
     }
-    if (settings)  c_free(settings);    
-    
+    const auto& info = *work->info;
+    if ((info.status_val != OSQP_SOLVED && info.status_val != OSQP_SOLVED_INACCURATE) ||
+        !work->solution || !work->solution->x) {
+        failure_reason = fmt::format("OSQP status='{}' iter={}/{} pri_res={:.3e} dua_res={:.3e} vars={} rows={}",
+                                     info.status, info.iter, settings.max_iter, info.pri_res, info.dua_res, n, m);
+        return false;
+    }
+    osqp_solution = Eigen::Map<const Eigen::VectorXd>(work->solution->x, n);
+    if (!osqp_solution.allFinite()) {
+        failure_reason = "non-finite OSQP solution";
+        return false;
+    }
     return true;
 }
+
 void QpSolve::createCSC(const Eigen::MatrixXd& P, std::vector<c_int>& rowind, std::vector<c_int>& colptr, std::vector<c_float>& values) {
     int rows = P.rows();
     int cols = P.cols();
@@ -110,9 +91,9 @@ void QpSolve::createCSC(const Eigen::MatrixXd& P, std::vector<c_int>& rowind, st
     // 遍历矩阵的每一列，查找非零元素
     for (int j = 0; j < cols; ++j) {
         for (int i = 0; i < rows; ++i) {
-            if (P(i, j) > 0.00001) {
+            if (P(i, j) != 0.0) {
                 rowind.push_back(i);      // 保存行索引
-                values.push_back(static_cast<float>(P(i, j))); // 保存值                
+                values.push_back(P(i, j)); // 保存值
             }
         }
         colptr.push_back(rowind.size()); // 每一列的结束位置

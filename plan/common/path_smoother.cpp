@@ -128,7 +128,7 @@ bool PathSmoother::run(LocalTrajectory local_trajectory)
     else
     {
         result = local_trajectory;
-        LOG_ERROR("smoother path failure !!, origin path!!");
+        LOG_ERROR("path smoother failed, using original path: {}", qp_solve_path_smoother->failure_reason);
         return false;
     }
 }

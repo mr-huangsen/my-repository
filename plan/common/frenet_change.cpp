@@ -2,6 +2,103 @@
 
 namespace frenet_change{
 
+LocalTrajectory SampleReference(Spline2D& spline)
+{
+    LocalTrajectory path;
+    const double end = spline.s.back();
+    auto append = [&](double s) {
+        const auto xy = spline.CalcPosition(s);
+        auto& point = path.emplace_back();
+        point.s = s;
+        point.x = xy.first;
+        point.y = xy.second;
+        point.yaw = spline.CalcYaw(s);
+        point.cur = spline.CalcCurvature(s);
+    };
+    for (double s = 0; s < end; s += 0.2) {
+        append(s);
+    }
+    append(end);
+    return path;
+}
+
+bool ProjectToSL(double x, double y, const LocalTrajectory& reference, double& s, double& l)
+{
+    double closest_distance = std::numeric_limits<double>::infinity();
+    std::size_t best = reference.size();
+    double best_ratio = 0.0;
+    for (std::size_t i = 0; i + 1 < reference.size(); ++i) {
+        const auto& a = reference[i];
+        const auto& b = reference[i + 1];
+        const double dx = b.x - a.x, dy = b.y - a.y;
+        const double length_squared = dx * dx + dy * dy;
+        if (length_squared <= 1e-12) {
+            continue;
+        }
+        const double raw_ratio = ((x - a.x) * dx + (y - a.y) * dy) / length_squared;
+        const double ratio = std::clamp(raw_ratio, 0.0, 1.0);
+        const double error_x = x - a.x - ratio * dx;
+        const double error_y = y - a.y - ratio * dy;
+        const double distance = error_x * error_x + error_y * error_y;
+        if (distance < closest_distance) {
+            closest_distance = distance;
+            best = i;
+            best_ratio = raw_ratio;
+        }
+    }
+    if (best == reference.size()) return false;
+    // 只对最近线段计算一次 SL。端部沿切线外推，允许车身伸出局部参考线。
+    const auto& a = reference[best];
+    const auto& b = reference[best + 1];
+    const double dx = b.x - a.x, dy = b.y - a.y;
+    if (best != 0) best_ratio = std::max(best_ratio, 0.0);
+    if (best + 2 != reference.size()) best_ratio = std::min(best_ratio, 1.0);
+    s = a.s + best_ratio * (b.s - a.s);
+    l = (dx * (y - a.y) - dy * (x - a.x)) / std::sqrt(dx * dx + dy * dy);
+    return std::isfinite(s) && std::isfinite(l);
+}
+
+bool BoxSLBoundary(const Obstacle& box, const LocalTrajectory& reference, SLBoundary& boundary)
+{
+    const auto add = [&](double x, double y) {
+        double s, l;
+        if (!ProjectToSL(x, y, reference, s, l)) {
+            return false;
+        }
+        boundary.min_s = std::min(boundary.min_s, s);
+        boundary.max_s = std::max(boundary.max_s, s);
+        boundary.min_l = std::min(boundary.min_l, l);
+        boundary.max_l = std::max(boundary.max_l, l);
+        return true;
+    };
+    if (!add(box.center.x, box.center.y)) {
+        return false;
+    }
+    const double c = std::cos(box.rotation), s = std::sin(box.rotation);
+    const std::array<std::pair<double, double>, 4> corners = {{
+        {-box.halfExtents.x, -box.halfExtents.y}, {box.halfExtents.x, -box.halfExtents.y},
+        {box.halfExtents.x, box.halfExtents.y}, {-box.halfExtents.x, box.halfExtents.y}}};
+    for (std::size_t edge = 0; edge < corners.size(); ++edge) {
+        const auto& a = corners[edge];
+        const auto& b = corners[(edge + 1) % corners.size()];
+        const int intervals = std::max(1, static_cast<int>(std::ceil(
+            std::hypot(b.first - a.first, b.second - a.second) / 0.2)));
+        // 曲线上四角投影不能完整描述车身，因此同时采样矩形边缘。
+        for (int i = 0; i < intervals; ++i) {
+            const double ratio = static_cast<double>(i) / intervals;
+            const double local_x = a.first + ratio * (b.first - a.first);
+            const double local_y = a.second + ratio * (b.second - a.second);
+            if (!add(box.center.x + c * local_x - s * local_y,
+                     box.center.y + s * local_x + c * local_y)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+
+
 std::vector<double> CalcS(const std::vector<FrenetPathPoint> &ref_path)
 {
     std::vector<double> path_point_s;

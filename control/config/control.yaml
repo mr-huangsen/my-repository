@@ -16,7 +16,7 @@
     control_alg_type: 0   #0: lqr; 1: mpc; 2: pure pursuit
     by_time: true #锚点查找依据时间还是距离
     #prediction time
-    prediction_time: 0.0
+    prediction_time: 0.02
     # lat param
     # max iteration
     max_iter: 1000

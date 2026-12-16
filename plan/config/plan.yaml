@@ -1,10 +1,12 @@
 plan:
   algorithm:
-    plan_type: 1
-    L: 1.5114    #车辆轴距
-    l: 2.111     #车辆长度
-    w: 1.400     #车辆宽度
-    h: 0.784     #车辆高度
+    plan_type: 3
+    wheelbase: 1.5114 # 车辆轴距（m），等于 lf + lr
+    length: 2.111     #车辆长度
+    width: 1.400     #车辆宽度
+    height: 0.784     #车辆高度
+    lr: 0.9571      #车辆重心到后轴距离（仿真数据）
+    lf: 0.5543      #车辆重心到前轴距离（仿真数据）
     #控制周期 
     control_cycle: 0.02
     obstacle_static_speed_threshold: 0.1 # 动静态分类的合速度阈值，m/s；大于阈值为动态
@@ -16,7 +18,7 @@ plan:
     sample_type: 0            #采样类型 0-空间采样,1-空间独立之后在组合,2-时间采样
     MAX_SPEED: 5.0           #; // 采样路径的最大速度 
     MAX_SPEED_LAT: 10.0      #; // 采样路径的最大横向角速度 
-    MAX_ACCEL: 2.0           #;  // 采样路径的最大加速度 
+    MAX_ACCEL: 3.0           #;  // 采样路径的最大加速度 
     MAX_CURVATURE: 0.23        #;  // 采样路径的最大曲率 
     MAX_ROAD_WIDTH: 3.0       #;  // 采样路径的横向宽度 
     D_ROAD_W: 1.0             #;  // 采样路径的横向宽度间隔 
@@ -34,12 +36,67 @@ plan:
     KJ: 0.1                   #;横纵向最大加加速度权重
     KT: 0.1                   #;采样时间权重
     KJD: 2.0                  #;横向位置权重
-    KS: 10.0                  #;纵向距离权重
+    KS: 8.0                  #;纵向距离权重
     KDE: 3.0                  #;终点位置权重
-    KSE: 30.0                  #;终点速度权重
+    KSE: 15.0                  #;终点速度权重
     KLAT: 1.0                 #;横向权重总权重
     KLON: 1.0                 #;纵向权重总权重
     KCAC: 0.0                 #;向心加速度权重
     KEFF: 2.0                 #;效率权重（纵向加速度极值权重）
 
-    
+  emplan:
+    lat:
+      dp:
+        rows: 5                 # 横向采样行数
+        cols: 5                 # 纵向采样列数
+        sample_s: 4.0          # 纵向采样间隔（m）
+        sample_l: 1.0           # 横向采样间隔（m）
+        w_cost_obs: 1000000.0   # 障碍物代价权重
+        w_cost_dl: 300.0        # 横向偏移一阶导数权重
+        w_cost_ddl: 2000.0      # 横向偏移二阶导数权重
+        w_cost_dddl: 10000.0    # 横向偏移三阶导数权重
+        w_cost_ref: 20.0        # 偏离参考线的权重
+
+      qp:
+        size: 20                # 路径优化点数
+        w_cost_dl: 100000.0     # 横向偏移一阶导数权重
+        w_cost_ddl: 50.0        # 横向偏移二阶导数权重
+        w_cost_dddl: 20.0       # 横向偏移三阶导数权重
+        w_cost_ref: 2.0         # 偏离参考线的权重
+        w_cost_center: 1200.0   # 偏离可行区域中心的权重
+        w_cost_end_l: 15.0      # 终点横向偏移权重
+        w_cost_end_dl: 15.0     # 终点横向一阶导数权重
+        w_cost_end_ddl: 15.0    # 终点横向二阶导数权重
+
+        # 横向偏移对纵向弧长 s 的导数约束
+        delta_dl_max: 10.0      # 相邻点一阶导数差值上限
+        delta_ddl_max: 20.0     # 相邻点二阶导数差值上限
+        dl_max: 10.0            # 一阶导数绝对值上限
+        ddl_max: 3.0            # 二阶导数绝对值上限
+
+    lon:
+      # ST 图以传入路径首点为原点
+      dt: 0.5                 # 相邻时间列的间隔（s）
+      steps: 12               # 规划区间数，时域为 steps × dt
+      obstacle_substeps: 5    # 每列间的障碍物扫掠分段数，防止漏掉横穿
+      buffer_l: 0.1           # 横向交互余量（m）
+      buffer_s: 0.5           # 纵向安全间距（m）
+      target_speed: 3.0       # 目标速度（m/s）
+      max_speed: 5.0          # 限速（m/s）
+      max_accel: 3.0          # 最大加速度（m/s²）
+      max_decel: 3.0          # 最大减速度绝对值（m/s²）
+      max_jerk: 4.0           # 加加速度绝对值上限（m/s³）
+
+      # DP 保留各距离、速度、加速度分箱内代价最小的状态
+      sample_s: 0.25          # 距离分辨率（m）
+      sample_v: 0.25          # 速度分辨率（m/s）
+      sample_a: 1.0           # 加速度采样间隔（m/s²）
+      dp_w_speed: 4.0         # 目标速度误差
+      dp_w_accel: 1.0         # 加速度
+      dp_w_jerk: 0.5          # 加加速度
+
+      qp_point_size: 60       # 起点之后的 QP 点数，间隔 = steps × dt / qp_point_size，默认 0.1 s
+      qp_w_s: 2.0             # 跟踪 DP 粗路径
+      qp_w_speed: 4.0         # 目标速度误差
+      qp_w_accel: 1.0         # 加速度
+      qp_w_jerk: 1.0          # 加加速度

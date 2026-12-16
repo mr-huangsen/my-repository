@@ -4,6 +4,10 @@ project(plan)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -56,6 +60,13 @@ target_include_directories(lattic_plan PUBLIC include ${EIGEN3_INCLUDE_DIRS})
 ament_target_dependencies(lattic_plan ${PLAN_DEPENDENCIES})
 target_link_libraries(lattic_plan common TBB::tbb)
 
+add_library(emplan STATIC
+  plan_type_src/emplan/latplan.cpp
+  plan_type_src/emplan/lonplan.cpp
+  plan_type_src/emplan/emplan.cpp
+)
+target_link_libraries(emplan PUBLIC common TBB::tbb)
+
 add_library(ilqr_plan STATIC
   plan_type_src/ilqr/utils.cpp
   plan_type_src/ilqr/cilqr_solver.cpp
@@ -70,7 +81,7 @@ add_library(plan_lib STATIC
 )
 target_include_directories(plan_lib PUBLIC include ${EIGEN3_INCLUDE_DIRS})
 ament_target_dependencies(plan_lib ${PLAN_DEPENDENCIES})
-target_link_libraries(plan_lib lattic_plan ilqr_plan tf2::tf2 spdlog::spdlog yaml-cpp::yaml-cpp)
+target_link_libraries(plan_lib lattic_plan emplan ilqr_plan tf2::tf2 spdlog::spdlog yaml-cpp::yaml-cpp)
 
 add_executable(plan_node src/main.cpp)
 target_compile_definitions(plan_node PRIVATE
@@ -91,6 +102,7 @@ install(DIRECTORY include config launch
 install(TARGETS
   common
   lattic_plan
+  emplan
   ilqr_plan
   plan_lib
   plan_node
@@ -102,6 +114,20 @@ install(TARGETS
 
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(emplan_test test/emplan_test.cpp)
+  target_link_libraries(emplan_test emplan)
+  add_test(NAME emplan_lateral COMMAND emplan_test)
+  set_tests_properties(emplan_lateral PROPERTIES TIMEOUT 30)
+  add_executable(emplan_node_test test/emplan_node_test.cpp)
+  target_link_libraries(emplan_node_test plan_lib)
+  add_test(NAME emplan_node COMMAND emplan_node_test --ros-args
+    -p plan_config:=${CMAKE_CURRENT_SOURCE_DIR}/config/plan.yaml
+    -p algorithm.plan_type:=3 -p emplan.lat.dp.rows:=7 -p emplan.lat.qp.size:=42
+    -p algorithm.length:=2.4 -p algorithm.width:=1.6 -p algorithm.height:=0.9
+    -p algorithm.wheelbase:=1.6 -p algorithm.lf:=0.6 -p algorithm.lr:=1.0
+    -p algorithm.control_cycle:=0.04 -p emplan.lon.steps:=8 -p emplan.lon.target_speed:=2.0)
+  set_tests_properties(emplan_node PROPERTIES TIMEOUT 30
+    ENVIRONMENT "ROS_DOMAIN_ID=189;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ros_logs")
   add_executable(spatial_sampling_test test/spatial_sampling_test.cpp)
   target_link_libraries(spatial_sampling_test lattic_plan)
   add_test(NAME spatial_sampling_equivalence COMMAND spatial_sampling_test)

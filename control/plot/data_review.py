@@ -1,561 +1,262 @@
+"""读取 control 的 .active / .log 日志，绘制车辆状态、跟踪误差和控制指令。"""
+
+import argparse
+from datetime import datetime
+from pathlib import Path
 import re
+
 import matplotlib.pyplot as plt
-from matplotlib.ticker import FormatStrFormatter
-from itertools import islice
+
+
+PLOT_DIR = Path(__file__).resolve().parent
+LOG_DIR = PLOT_DIR.parent / "logs"
+
+# 保留日志和旧脚本里的 commond 拼写。每条记录按完整字段解析，避免拆开科学计数法。
+RECORDS = {
+    "current_point,x,y,v,phi,steer:": ("x", "y", "v", "phi", "steer"),
+    "match_point,x,y,v,phi,kappa:": (
+        "match_point_x", "match_point_y", "match_point_v", "match_point_phi", "match_point_kappa",
+    ),
+    "lat_error:error_d,error_dot_d,error_phi,error_dot_phi:": (
+        "error_d", "error_dot_d", "error_phi", "error_dot_phi",
+    ),
+    "lon_error:error_s,error_dot_s,error_dot_dot_s:": ("error_s", "error_dot_s", "error_dot_dot_s"),
+    "LQR RESULT:": ("LQR_RESULT",),
+    "commond,lat :": ("commond_lat",),
+    "commond, lon :": ("commond_lon",),
+    "location receive success, x: ,y: ,yaw:": ("location_x", "location_y", "location_yaw"),
+}
+LOCAL_KEYS = ("local_path_x", "local_path_y", "local_path_phi", "local_path_kappa")
+NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+LOCATION = re.compile(
+    rf"location receive success,\s*x:\s*({NUMBER}),\s*y:\s*({NUMBER}),\s*"
+    rf"yaw:\s*({NUMBER})(?=\s*(?:,|$))"
+)
+LOCAL_POINT = re.compile(
+    rf"local_path\.x:\s*({NUMBER}),\s*local_path\.y:\s*({NUMBER}),\s*"
+    rf"local_path\.phi:\s*({NUMBER}),\s*local_path\.kappa:\s*({NUMBER})(?=\s*(?:,|$))"
+)
+TIMESTAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\]")
+
 
 def extract_numbers_with_regex(text):
-    """使用正则表达式提取lat和lon数值"""
-    try:
-        # 匹配lat和lon后的数字（支持正负浮点数）
-        pattern = r'(?i)lat\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*,\s*lon\s*[:=]\s*(-?\d+(?:\.\d+)?)'
-        match = re.search(pattern, text)
-        
-        if match:
-            lat = float(match.group(1))
-            lon = float(match.group(2))
-            # print(f"lat: {lat} lon: {lon}")
-            return lat, lon
-        else:
-            # print("未找到匹配的数值")
-            return None, None
-    except Exception as e:
-        print(f"提取失败: {str(e)}")
-        return None, None
-    
+    """兼容同一行输出 lat 和 lon 的旧日志。"""
+    match = re.search(rf"lat\s*[:=]\s*({NUMBER})\s*,\s*lon\s*[:=]\s*({NUMBER})", text, re.I)
+    return tuple(map(float, match.groups())) if match else (None, None)
+
+
 def extract_path_param(text):
-    """使用正则表达式提取lat和lon数值"""
-    try:
-        # 匹配lat和lon后的数字（支持正负浮点数）
-        pattern = r'local_path\.x:\s*(-?\d+\.\d+).*?local_path\.y:\s*(-?\d+\.\d+).*?local_path\.phi:\s*(-?\d+\.\d+).*?local_path\.kappa:\s*(-?\d+\.\d+)'
-        match = re.search(pattern, text)
-        
+    match = LOCAL_POINT.search(text)
+    return tuple(map(float, match.groups())) if match else (None,) * 4
+
+
+def parse_record(line):
+    """每次只返回一组完整数据，跳过无关行和写到一半的记录。"""
+    if "local_path.index:" in line:
+        values = extract_path_param(line)
+        if values[0] is not None:
+            return LOCAL_KEYS, values
+        return None
+
+    if "location receive success" in line:
+        match = LOCATION.search(line)
         if match:
-            x = float(match.group(1))
-            y = float(match.group(2))
-            phi = float(match.group(1))
-            kappa = float(match.group(2))
-            # print(f"x: {x} y: {y}")
-            return x, y, phi, kappa
-        else:
-            # print("未找到匹配的数值")
-            return None, None, None, None
-    except Exception as e:
-        print(f"提取失败: {str(e)}")
-        return None, None, None, None
+            return ("location_x", "location_y", "location_yaw"), tuple(map(float, match.groups()))
+
+    if "commond," in line and "lat" in line and "lon" in line:
+        values = extract_numbers_with_regex(line)
+        if values[0] is not None:
+            return ("commond_lat", "commond_lon"), values
+
+    for marker, keys in RECORDS.items():
+        if marker not in line:
+            continue
+        fields = line.partition(marker)[2].split(",")
+        if len(fields) != len(keys):
+            return None
+        try:
+            return keys, tuple(map(float, fields))
+        except ValueError:
+            return None
+    return None
+
 
 def extract_vehicle_data(file_path):
-    """
-    从文本文件中提取车辆控制数据
-    
-    参数:
-        file_path: 文本文件路径
-        
-    返回:
-        包含x, y, v, phi, steer数组的字典
-    """
-    # 初始化存储数组
-    x_values = []
-    y_values = []
-    v_values = []
-    phi_values = []
-    steer_values = []
-    location_x = []
-    location_y = []
-    location_yaw = []
-    match_point_x = []
-    match_point_y = []
-    match_point_v = []
-    match_point_phi = []
-    match_point_kappa = []
-    error_d = []
-    error_dot_d = []
-    error_phi = []
-    error_dot_phi = []
-    error_s = []
-    error_dot_s = []
-    error_dot_dot_s = []
-    commond_lat = []
-    commond_lon = []
-    LQR_RESULT = []
-    local_path_x = []
-    local_path_y = []
-    local_path_phi = []
-    local_path_kappa = []
+    """按各条记录的日志时间绘图，缺少某个通道时不挪动其他通道的样本。"""
+    data = {key: [] for keys in RECORDS.values() for key in keys}
+    data.update({key: [] for key in LOCAL_KEYS})
+    times = {key: [] for key in data}
+    start = None
+    with open(file_path, encoding="utf-8", errors="replace") as log:
+        for line in log:
+            record = parse_record(line)
+            if record is None:
+                continue
+            keys, values = record
+            stamp = TIMESTAMP.match(line)
+            if stamp:
+                now = datetime.fromisoformat(stamp[1])
+                if start is None:
+                    start = now
+                elapsed = (now - start).total_seconds()
+            for key, value in zip(keys, values):
+                data[key].append(value)
+                if stamp:
+                    times[key].append(elapsed)
+    data["times"] = times
+    return data
 
-    try:
-        # 打开文件并逐行读取
-        with open(file_path, 'r') as file:
 
-            # for line in islice(file, 5000, 10000):  
-            for line in file:
-                # 检查行中是否包含目标字符串
-                if "current_point,x,y,v,phi,steer:" in line:
-                    # 提取目标字符串后的部分
-                    data_part = line.split("current_point,x,y,v,phi,steer:")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    # 确保提取到了5个数字
-                    if len(numbers) == 5:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        x_values.append(float(numbers[0]))
-                        y_values.append(float(numbers[1]))
-                        v_values.append(float(numbers[2]))
-                        phi_values.append(float(numbers[3]))
-                        steer_values.append(float(numbers[4]))
-                if "match_point,x,y,v,phi,kappa:" in line:
-                    # 提取目标字符串后的部分
-                    data_part = line.split("match_point,x,y,v,phi,kappa:")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    # 确保提取到了5个数字
-                    if len(numbers) == 5:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        match_point_x.append(float(numbers[0]))
-                        match_point_y.append(float(numbers[1]))
-                        match_point_v.append(float(numbers[2]))
-                        match_point_phi.append(float(numbers[3]))
-                        match_point_kappa.append(float(numbers[4]))
-                if "location receive success, x: ,y: ,yaw:" in line:
-                    # 提取目标字符串后的部分
-                    data_part = line.split("location receive success, x: ,y: ,yaw:")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    # 确保提取到了5个数字
-                    if len(numbers) == 3:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        location_x.append(float(numbers[0]))
-                        location_y.append(float(numbers[1]))
-                        location_yaw.append(float(numbers[2]))
-                if "lat_error:error_d,error_dot_d,error_phi,error_dot_phi:" in line:
-                    # 提取目标字符串后的部分
-                    data_part = line.split("lat_error:error_d,error_dot_d,error_phi,error_dot_phi:")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    # 确保提取到了5个数字
-                    if len(numbers) == 4:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        error_d.append(float(numbers[0]))
-                        error_dot_d.append(float(numbers[1]))
-                        error_phi.append(float(numbers[2]))
-                        error_dot_phi.append(float(numbers[2]))
-                if "lon_error:error_s,error_dot_s,error_dot_dot_s:" in line:
-                    # 提取目标字符串后的部分
-                    data_part = line.split("lon_error:error_s,error_dot_s,error_dot_dot_s:")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    # 确保提取到了5个数字
-                    if len(numbers) == 3:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        error_s.append(float(numbers[0]))
-                        error_dot_s.append(float(numbers[1]))
-                        error_dot_dot_s.append(float(numbers[2]))
-                if "LQR RESULT:" in line:
-                    # 提取目标字符串后的部分
-                    data_part = line.split("LQR RESULT:")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    # 确保提取到了5个数字
-                    if len(numbers) == 1:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        LQR_RESULT.append(float(numbers[0]))
-                if "commond,lat :" in line:
+def finish_figure(fig, save_path):
+    if save_path:
+        fig.savefig(save_path, dpi=180, bbox_inches="tight")
+        print(f"已保存 {save_path}")
+    return fig
 
-                    # lat,lon = extract_numbers_with_regex(line)
-                    # commond_lat.append(lat)
-                    # commond_lon.append(lon)
-                    data_part = line.split("commond,lat :")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    if len(numbers) == 1:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        commond_lat.append(float(numbers[0]))    
-                if "commond, lon :" in line:
 
-                    data_part = line.split("commond, lon :")[1].strip()
-                    
-                    # 使用正则表达式提取所有数字
-                    numbers = re.findall(r'[-+]?\d+\.\d+|[-+]?\d+', data_part)
-                    
-                    if len(numbers) == 1:
-                        # 将字符串转换为浮点数并添加到对应数组
-                        commond_lon.append(float(numbers[0]))         
-                if "local_path.index:" in line:
-                    
-                    x,y,phi,kappa = extract_path_param(line)
-                    local_path_x.append(x)
-                    local_path_y.append(y)
-                    local_path_phi.append(phi)
-                    local_path_kappa.append(kappa)
-    
-    except FileNotFoundError:
-        print(f"错误：文件 {file_path} 不存在")
-    except Exception as e:
-        print(f"处理文件时发生错误: {e}")
-    
-    # 返回存储数据的字典
-    return {
-        'x': x_values,
-        'y': y_values,
-        'v': v_values,
-        'phi': phi_values,
-        'steer': steer_values,
-        'location_x': location_x,
-        'location_y': location_y,
-        'location_yaw': location_yaw,
-        'match_point_x': match_point_x,
-        'match_point_y': match_point_y,
-        'match_point_v': match_point_v,
-        'match_point_phi': match_point_phi,
-        'match_point_kappa': match_point_kappa,        
-        'error_d': error_d,
-        'error_dot_d': error_dot_d,
-        'error_phi': error_phi,
-        'error_dot_phi': error_dot_phi,
-        'error_s': error_s,
-        'error_dot_s': error_dot_s,
-        'error_dot_dot_s': error_dot_dot_s,
-        'commond_lat': commond_lat,
-        'commond_lon': commond_lon,
-        'LQR_RESULT': LQR_RESULT,
-        'local_path_x': local_path_x,
-        'local_path_y': local_path_y,
-        'local_path_phi': local_path_phi,
-        'local_path_kappa': local_path_kappa
-               
-    }
+def plot_series(data, title, series, save_path, columns=1):
+    """每个通道单独使用自己的时间轴，无时间戳的旧日志使用采样序号。"""
+    available = [item for item in series if data.get(item[0])]
+    if not available:
+        return None
+    columns = min(columns, len(available))
+    rows = (len(available) + columns - 1) // columns
+    fig, axes = plt.subplots(rows, columns, figsize=(12, max(4, rows * 3.2)),
+                             squeeze=False, layout="constrained")
+    fig.suptitle(title, fontsize=15, fontweight="bold")
+    for ax, (key, label, color) in zip(axes.flat, available):
+        values = data[key]
+        times = data.get("times", {}).get(key, [])
+        timed = len(times) == len(values)
+        ax.plot(times if timed else range(len(values)), values, color=color,
+                linewidth=1.3, marker="." if len(values) == 1 else None)
+        ax.set_ylabel(label)
+        ax.set_xlabel("Elapsed log time (s)" if timed else "Sample index")
+        ax.grid(True, linestyle="--", alpha=0.35)
+    for ax in list(axes.flat)[len(available):]:
+        ax.remove()
+    return finish_figure(fig, save_path)
+
 
 def plot_data(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    
-    # 创建画布和子图布局（2x3网格，使用5个子图）
-    fig, axes = plt.subplots(2, 3, figsize=(12, 8), dpi=300)
-    axes = axes.flatten()  # 转换为一维数组方便索引
-    
-    # 定义数据与图表配置的映射
-    data_config = [
-        ('x', 'X', 'm', 'blue'),
-        ('y', 'Y', 'm', 'green'),
-        ('v', 'speed', 'm/s', 'orange'),
-        ('phi', 'yaw', 'rad', 'red'),
-        ('steer', 'steer', 'rad', 'purple')
-    ]
-    
-    # 绘制每个维度的数据
-    for i, (key, title, unit, color) in enumerate(data_config):
-        ax = axes[i]
-        ax.plot(data[key], color=color, linewidth=1.5, alpha=0.8)
-        ax.set_title(f'{title}', fontsize=10)
-        ax.set_xlabel('t', fontsize=8)
-        ax.set_ylabel(f'{title} ({unit})', fontsize=8)
-        ax.grid(True, linestyle='--', alpha=0.6)
-        ax.tick_params(axis='both', labelsize=6)
-        
-        # 优化Y轴显示（仅对数值型数据）
-        if key in ['v', 'phi', 'steer']:
-            ax.yaxis.set_major_formatter(FormatStrFormatter('%.4f'))
-    
-    # 隐藏空的子图
-    if len(data_config) < 6:
-        axes[-1].axis('off')
-    
-    # 整体优化
-    plt.suptitle('vehicle control data', fontsize=12, y=0.95)
-    plt.tight_layout(rect=[0, 0, 1, 0.92])  # 预留标题空间
-    
-    # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}")    
-    
-def plot_comparison_chart(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    
-    # 创建画布和子图布局（2x3网格，使用5个子图）
-    fig, axes = plt.subplots(3, 1, figsize=(12, 8), dpi=300)
-    axes = axes.flatten()  # 转换为一维数组方便索引
-    
-    # 定义数据与图表配置的映射
-    data_config = [
-        # ('error_phi', 'error_phi', 'm', 'blue'),
-        # ('error_d', 'error_d', 'm', 'green'),
-        ('match_point_phi', 'match_point_phi', 'm/s', 'orange'),
-        ('match_point_kappa', 'match_point_kappa', 'rad', 'red'),
-        ('commond_lat', 'commond_lat', 'rad', 'purple')
-    ]
-    
-    # 绘制每个维度的数据
-    for i, (key, title, unit, color) in enumerate(data_config):
-        ax = axes[i]
-        ax.plot(data[key], color=color, linewidth=1.5, alpha=0.8)
-        ax.set_title(f'{title}', fontsize=10)
-        ax.set_xlabel('t', fontsize=8)
-        ax.set_ylabel(f'{title} ({unit})', fontsize=8)
-        ax.grid(True, linestyle='--', alpha=0.6)
-        ax.tick_params(axis='both', labelsize=6)
-        
-        # 优化Y轴显示（仅对数值型数据）
-        if key in ['error_phi', 'error_d', 'commond_lat']:
-            ax.yaxis.set_major_formatter(FormatStrFormatter('%.4f'))
-    
-    # 隐藏空的子图
-    if len(data_config) < 6:
-        axes[-1].axis('off')
-    
-    # 整体优化
-    plt.suptitle('vehicle control data', fontsize=12, y=0.95)
-    plt.tight_layout(rect=[0, 0, 1, 0.92])  # 预留标题空间
-    
-    # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}")    
+    return plot_series(data, "Vehicle state", [
+        ("x", "X (m)", "tab:blue"),
+        ("y", "Y (m)", "tab:green"),
+        ("v", "Speed (m/s)", "tab:orange"),
+        ("phi", "Yaw (rad)", "tab:red"),
+        ("steer", "Steering angle (rad)", "tab:purple"),
+    ], save_path, columns=3)
 
 
 def plot_error_data(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    
-    # 创建画布和子图布局（2x3网格，使用5个子图）
-    fig, axes = plt.subplots(3, 1, figsize=(12, 8), dpi=300)
-    axes = axes.flatten()  # 转换为一维数组方便索引
-    
-    # 定义数据与图表配置的映射
-    data_config = [
-        ('error_d', 'error_d', 'm', 'blue'),
-        ('error_phi', 'error_phi', 'm', 'green'),
-        ('error_s', 'error_s', 'm/s', 'orange'),        
-    ]
-    
-    # 绘制每个维度的数据
-    for i, (key, title, unit, color) in enumerate(data_config):
-        ax = axes[i]
-        ax.plot(data[key], color=color, linewidth=1.0, alpha=0.8)
-        ax.set_title(f'{title}', fontsize=10)
-        ax.set_xlabel('t', fontsize=8)
-        ax.set_ylabel(f'{title} ({unit})', fontsize=8)
-        ax.grid(True, linestyle='--', alpha=0.6)
-        ax.tick_params(axis='both', labelsize=6)
-        
-        # 优化Y轴显示（仅对数值型数据）
-        if key in ['error_d', 'error_phi', 'error_s']:
-            ax.yaxis.set_major_formatter(FormatStrFormatter('%.4f'))
-    
-    # 整体优化
-    plt.suptitle('cobtrol error data', fontsize=12, y=0.95)
-    plt.tight_layout(rect=[0, 0, 1, 0.92])  # 预留标题空间
-    
-    # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}")    
-    
-def plot_path_data(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    # 创建画布
-    plt.figure(figsize=(8, 6), dpi=300)
+    return plot_series(data, "Tracking errors", [
+        ("error_d", "Lateral error (m)", "tab:blue"),
+        ("error_phi", "Heading error (rad)", "tab:green"),
+        ("error_s", "Longitudinal error (m)", "tab:orange"),
+    ], save_path)
 
-    # 绘制曲线图
-    plt.plot(data['x'], data['y'], color='blue', linewidth=1, alpha=0.8, linestyle='-',label='current path')
 
-    plt.plot(data['match_point_x'], data['match_point_y'], color='red', linewidth=1, alpha=0.8, linestyle='-', label='refer path')
-
-    # 添加标题和坐标轴标签
-    plt.title('path', fontsize=14)
-    plt.xlabel('X', fontsize=12)
-    plt.ylabel('Y', fontsize=12)
-
-    # 添加图例（如果有多个曲线）
-    plt.legend(fontsize=10)
-
-    # 优化图表样式
-    plt.grid(True, linestyle='--', alpha=0.7)
-    plt.xticks(fontsize=10)
-    plt.yticks(fontsize=10)
-    plt.tight_layout()
-     # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}")   
-def plot_local_path_data(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    # 创建画布
-    plt.figure(figsize=(8, 6), dpi=300)
-
-    # 绘制曲线图
-    plt.plot(data['local_path_x'], data['local_path_y'], color='blue', linewidth=2, alpha=0.8, linestyle='-',label='local path')
-
-    # 添加标题和坐标轴标签
-    plt.title('local_path', fontsize=14)
-    plt.xlabel('X', fontsize=12)
-    plt.ylabel('Y', fontsize=12)
-
-    # 添加图例（如果有多个曲线）
-    plt.legend(fontsize=10)
-
-    # 优化图表样式
-    plt.grid(True, linestyle='--', alpha=0.7)
-    plt.xticks(fontsize=10)
-    plt.yticks(fontsize=10)
-    plt.tight_layout()
-     # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}")   
 def plot_control_commond_data(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    
-    # 创建画布和子图布局（2x3网格，使用5个子图）
-    fig, axes = plt.subplots(1, 3, figsize=(12, 8), dpi=300)
-    axes = axes.flatten()  # 转换为一维数组方便索引
-    
-    # 定义数据与图表配置的映射
-    data_config = [
-        ('LQR_RESULT', 'LQR_RESULT', 'm', 'blue'),
-        ('commond_lat', 'commond_lat', 'm', 'green'),
-        ('commond_lon', 'commond_lon', 'm/s', 'orange'),        
-    ]
-    
-    # 绘制每个维度的数据
-    for i, (key, title, unit, color) in enumerate(data_config):
-        ax = axes[i]
-        ax.plot(data[key], color=color, linewidth=1.0, alpha=0.8)
-        ax.set_title(f'{title}', fontsize=10)
-        ax.set_xlabel('t', fontsize=8)
-        ax.set_ylabel(f'{title} ({unit})', fontsize=8)
-        ax.grid(True, linestyle='--', alpha=0.6)
-        ax.tick_params(axis='both', labelsize=6)
-        
-        # 优化Y轴显示（仅对数值型数据）
-        if key in ['error_d', 'error_phi', 'error_s']:
-            ax.yaxis.set_major_formatter(FormatStrFormatter('%.4f'))
-    
-    # 整体优化
-    plt.suptitle('cobtrol error data', fontsize=12, y=0.95)
-    plt.tight_layout(rect=[0, 0, 1, 0.92])  # 预留标题空间
-    
-    # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}") 
+    return plot_series(data, "Control commands", [
+        ("LQR_RESULT", "LQR output (rad)", "tab:blue"),
+        ("commond_lat", "Steering command (rad)", "tab:green"),
+        ("commond_lon", "Speed command (m/s)", "tab:orange"),
+    ], save_path)
+
+
+def plot_comparison_chart(data, save_path=None):
+    return plot_series(data, "Reference geometry and steering", [
+        ("match_point_phi", "Reference yaw (rad)", "tab:orange"),
+        ("match_point_kappa", "Reference curvature (1/m)", "tab:red"),
+        ("commond_lat", "Steering command (rad)", "tab:purple"),
+    ], save_path)
+
 
 def plot_match_point_phi(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    # 创建画布
-    plt.figure(figsize=(24, 16), dpi=300)
+    return plot_series(data, "Reference heading", [
+        ("match_point_phi", "Yaw (rad)", "tab:blue"),
+    ], save_path)
 
-    # 绘制曲线图
-    plt.plot(data['match_point_phi'], color='blue', linewidth=2, alpha=0.8, linestyle='-',label='match_point_phi')
-
-    # 添加标题和坐标轴标签
-    plt.title('match_point_phi', fontsize=14)
-    plt.xlabel('X', fontsize=12)
-    plt.ylabel('Y', fontsize=12)
-
-    # 添加图例（如果有多个曲线）
-    plt.legend(fontsize=10)
-
-    # 优化图表样式
-    plt.grid(True, linestyle='--', alpha=0.7)
-    plt.xticks(fontsize=10)
-    plt.yticks(fontsize=10)
-    plt.tight_layout()
-     # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}") 
 
 def plot_match_point_v(data, save_path=None):
-    """绘制多维度数据的时间序列图，支持保存图表"""
-    if not data:
-        print("❌ 无数据可绘制")
-        return
-    # 创建画布
-    plt.figure(figsize=(24, 16), dpi=300)
+    return plot_series(data, "Reference speed", [
+        ("match_point_v", "Speed (m/s)", "tab:blue"),
+    ], save_path)
 
-    # 绘制曲线图
-    plt.plot(data['match_point_v'], color='blue', linewidth=2, alpha=0.8, linestyle='-',label='match_point_v')
 
-    # 添加标题和坐标轴标签
-    plt.title('match_point_v', fontsize=14)
-    plt.xlabel('X', fontsize=12)
-    plt.ylabel('Y', fontsize=12)
+def plot_xy(data, title, curves, save_path):
+    if not any(data.get(x) and data.get(y) for x, y, *_ in curves):
+        return None
+    fig, ax = plt.subplots(figsize=(11, 5), layout="constrained")
+    for x, y, label, style in curves:
+        if data.get(x) and data.get(y):
+            ax.plot(data[x], data[y], style, label=label, linewidth=1.5,
+                    marker="." if len(data[x]) == 1 else None)
+    ax.set(title=title, xlabel="X (m)", ylabel="Y (m)")
+    ax.legend()
+    ax.grid(True, linestyle="--", alpha=0.35)
+    return finish_figure(fig, save_path)
 
-    # 添加图例（如果有多个曲线）
-    plt.legend(fontsize=10)
 
-    # 优化图表样式
-    plt.grid(True, linestyle='--', alpha=0.7)
-    plt.xticks(fontsize=10)
-    plt.yticks(fontsize=10)
-    plt.tight_layout()
-     # 保存图表（如果指定路径）
-    if save_path:
-        plt.savefig(save_path, bbox_inches='tight', dpi=300)
-        print(f"✅ 图表已保存至: {save_path}") 
+def plot_path_data(data, save_path=None):
+    return plot_xy(data, "Vehicle and matched reference paths", [
+        ("x", "y", "Vehicle", "-"),
+        ("match_point_x", "match_point_y", "Matched reference", "--"),
+    ], save_path)
+
+
+def plot_local_path_data(data, save_path=None):
+    return plot_xy(data, "Local path", [
+        ("local_path_x", "local_path_y", "Local path", "-"),
+    ], save_path)
+
+
+def latest_log():
+    files = [p for p in LOG_DIR.glob("control_*") if p.suffix in {".active", ".log"} and p.is_file()]
+    if not files:
+        raise FileNotFoundError(f"{LOG_DIR} 下没有 control 日志，请指定日志文件")
+    return max(files, key=lambda path: path.stat().st_mtime_ns)
+
 
 def main():
-    # 文件路径，根据实际情况修改
-    file_path = "/home/nvidia/IGV/src/control/logs/control_node.INFO"
-    
-    # 1. 提取数据
-    print("正在提取数据...")
-    data = extract_vehicle_data(file_path)
-    
-    if not data or len(data['x']) == 0:
-        print("❌ 未提取到有效数据")
-        return
-    
-    print(f"✅ 成功提取 {len(data['x'])} 条数据")
-    print(f"✅ 成功提取 {len(data['error_d'])} 条数据")
-    print(f"✅ 成功提取 {len(data['commond_lat'])} 条数据")
-    print(f"✅ 成功提取 {len(data['local_path_x'])} 条数据")
-    # 2. 绘制图表
-    print("正在绘制可视化图表...")
-    plot_data(data, save_path="/home/nvidia/IGV/src/control/plot/vehicle_control_plot.png")  # 可选：指定保存路径
-    plot_error_data(data, save_path="/home/nvidia/IGV/src/control/plot/control_error_plot.png")  # 可选：指定保存路径
-    plot_path_data(data, save_path="/home/nvidia/IGV/src/control/plot/path.png")
-    # plot_local_path_data(data, save_path="/home/nvidia/IGV/src/control/plot/local_path.png")
-    plot_control_commond_data(data, save_path="/home/nvidia/IGV/src/control/plot/control_commond.png")
-    plot_comparison_chart(data, save_path="/home/nvidia/IGV/src/control/plot/control_commond.png")
-    plot_match_point_phi(data, save_path="/home/nvidia/IGV/src/control/plot/match_point_phi.png")
-    plot_match_point_v(data, save_path="/home/nvidia/IGV/src/control/plot/match_point_v.png")
-    plt.show()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", type=Path, nargs="?", help="日志文件，默认读取最新的 control 日志")
+    parser.add_argument("-o", "--output-dir", type=Path, help="输出目录，默认为 plot/<日志文件名>/")
+    parser.add_argument("--no-show", action="store_true", help="只保存图片，不弹出绘图窗口")
+    args = parser.parse_args()
+    if args.no_show:
+        plt.switch_backend("Agg")
+
+    plots = [
+        ("vehicle_control_plot.png", plot_data),
+        ("control_error_plot.png", plot_error_data),
+        ("path.png", plot_path_data),
+        ("local_path.png", plot_local_path_data),
+        ("control_commond.png", plot_control_commond_data),
+        ("comparison_chart.png", plot_comparison_chart),
+        ("match_point_phi.png", plot_match_point_phi),
+        ("match_point_v.png", plot_match_point_v),
+    ]
+    try:
+        log = args.log or latest_log()
+        print(f"读取日志 {log}")
+        data = extract_vehicle_data(log)
+        output = args.output_dir or PLOT_DIR / log.stem
+        print(f"车辆状态 {len(data['x'])} 条，匹配点 {len(data['match_point_x'])} 条，"
+              f"横向误差 {len(data['error_d'])} 条，转向指令 {len(data['commond_lat'])} 条")
+        if not any(data[k] for k in ("x", "match_point_x", "error_d", "error_s", "commond_lat",
+                                      "commond_lon", "LQR_RESULT", "local_path_x")):
+            parser.error("未找到可绘制的控制数据，请检查日志内容")
+        output.mkdir(parents=True, exist_ok=True)
+        for filename, plot in plots:
+            fig = plot(data, output / filename)
+            if fig is not None and args.no_show:
+                plt.close(fig)
+    except OSError as error:
+        parser.error(str(error))
+    if not args.no_show:
+        plt.show()
+
 
 if __name__ == "__main__":
-    plt.close('all') 
     main()
-

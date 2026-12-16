@@ -102,7 +102,10 @@ int main()
         auto newer = Box(dynamic_obs, 0, 0, -3, 0);
         newer.observation_time = 2'000'000;
         Require(planner.check_collision(hold, {newer}, reference, 1'000'000), "Newer observation not aligned to trajectory start");
-        Require(!planner.check_collision(hold, {Box(dynamic_obs, 1.4, 0, 0.1, 0)}, reference), "Vehicle footprint ignored");
+        // 参考点到车头约 0.854 m、到车尾约 1.257 m，障碍物半长 0.4 m。
+        Require(!planner.check_collision(hold, {Box(dynamic_obs, 1.2, 0, 0.1, 0)}, reference), "Front overlap missed");
+        Require(planner.check_collision(hold, {Box(dynamic_obs, 1.4, 0, 0.1, 0)}, reference), "Front overhang incorrect");
+        Require(!planner.check_collision(hold, {Box(dynamic_obs, -1.6, 0, 0.1, 0)}, reference), "Rear overlap missed");
         auto rotated = Box(dynamic_obs, 0, 2, 0, 0.1);
         rotated.halfExtents.x = 2;
         rotated.halfExtents.y = 0.1;

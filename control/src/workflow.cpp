@@ -42,8 +42,8 @@ void Workflow::run(){
     // }
     if(!m_local_trajectory.waypoint.empty() && DataPool::getInstance()->get_control_status()->location_warp == 0)    
     {  
-        LOG_INFO("location receive success, x: ,y: ,yaw: {}, {}, {}",
-                  m_current_position.x, m_current_position.y, m_current_position.phi);
+        LOG_INFO("location receive success, x: {},y: {},yaw: {}, speed: {}",
+                  m_current_position.x, m_current_position.y, m_current_position.phi, m_current_position.v);
 
         PointPrediction(m_current_position.x,m_current_position.y,m_current_position.phi,m_current_position.v,m_current_position.dot_phi);
         

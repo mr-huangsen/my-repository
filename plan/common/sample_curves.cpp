@@ -66,11 +66,12 @@
 
         Eigen::SparseMatrix<double> A(nx_,nx_);
         std::vector<Eigen::Triplet<double>> triple_list;
-        for(int i=0;i<nx_-1;i++){
-            triple_list.emplace_back(Eigen::Triplet<double>(i+1,i,h_.at(i)));
-            triple_list.emplace_back(Eigen::Triplet<double>(i,i+1,h_.at(i)));
-            if(i!=nx_-2){
-                triple_list.emplace_back(Eigen::Triplet<double>(i+1,i+1,2*(h_.at(i) + h_.at(i+1))));
+        // 自然三次样条两端二阶导数为零，不与相邻未知量耦合。
+        for (int i = 1; i + 1 < nx_; ++i) {
+            triple_list.emplace_back(i, i, 2 * (h_[i-1] + h_[i]));
+            if (i + 2 < nx_) {
+                triple_list.emplace_back(i, i+1, h_[i]);
+                triple_list.emplace_back(i+1, i, h_[i]);
             }
         }
         triple_list.emplace_back(Eigen::Triplet<double>(0,0,1));

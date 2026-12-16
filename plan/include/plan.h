@@ -5,6 +5,7 @@
 #include <tf2/LinearMath/Quaternion.h>
 #include <nav_msgs/msg/path.hpp>
 #include "datapool.h"
+#include "emplan/emplan.h"
 #include "lattic_plan/lattic_plan.hpp"
 #include "common/path_smoother.h"
 #include <chrono>
@@ -24,6 +25,7 @@ private:
     rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr start_point_pub;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_ptr, smooth_path_ptr;    
 
+    std::uint64_t plan_frame_ = 0;
     int last_ref_line_match_point_index = -1;
     int last_left_bound_match_point_index = -1;
     int last_right_bound_match_point_index = -1;
@@ -34,6 +36,7 @@ private:
     Position start_plan_point;
     std::shared_ptr<PathSmoother> path_smoother_ptr = std::make_shared<PathSmoother>(150);
     std::shared_ptr<Frenet_plan> lattic_plan_ptr = std::make_shared<Frenet_plan>(DataPool::getInstance()->get_lattic_config(),DataPool::getInstance()->control_cycle);
+    std::unique_ptr<EmPlanner> emplan_ptr;
     std::shared_ptr<CILQRSolver> cilqr_ptr = std::make_shared<CILQRSolver>(DataPool::getInstance()->get_ilqr_config());
 public:
     Plan(rclcpp::Node::SharedPtr nh);
@@ -46,8 +49,6 @@ private:
     void VisualizationPath();
 
     bool is_arrive(Position m_current_position, LocalTrajectory m_ref_line);
-
-    bool CheckPathData(LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, LocalTrajectory m_ref_line);
 
     void LocalTrajectoryToTestPath(LocalTrajectory trajectory, Trajectory &trajectory_path);
 

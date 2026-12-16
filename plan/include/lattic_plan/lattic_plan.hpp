@@ -116,6 +116,7 @@ struct CompareCost {
 };
 class Frenet_plan{
     private:
+    VehicleParam vehicle;
 
     int sample_type;
 

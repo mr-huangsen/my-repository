@@ -14,6 +14,7 @@
 #include <geometry_msgs/msg/vector3.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include "point.h"
+#include "emplan/EmplanConfig.h"
 #include <tf2/utils.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include "std_msgs/msg/bool.hpp"
@@ -48,6 +49,7 @@ class DataPool{
     DataPool(const DataPool&) = delete;
     DataPool& operator=(const DataPool&) = delete;
 
+    EmPlanConfig emplan_config_;
     rclcpp::Node::SharedPtr nh;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub;
     rclcpp::Subscription<geometry_msgs::msg::AccelStamped>::SharedPtr acceleration_sub;
@@ -99,7 +101,6 @@ public:
         double distance_forward;
         double distance_back;
         double run_dt; //运行周期 50Hz
-        double L;   //车辆轴距     
         geometry_msgs::msg::TransformStamped transformStamped;
 
         std::mutex mutexobstacle;
@@ -131,5 +132,6 @@ public:
     LocalTrajectory get_left_bound();
     LocalTrajectory get_right_bound();
     LatticConfig get_lattic_config();
+    const EmPlanConfig& get_emplan_config() const { return emplan_config_; }
     CIlqrConfig get_ilqr_config();
 };

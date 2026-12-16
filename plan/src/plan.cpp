@@ -5,6 +5,28 @@
 
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
+double Milliseconds(Clock::time_point begin, Clock::time_point end)
+{
+    return std::chrono::duration<double, std::milli>(end - begin).count();
+}
+
+std::string EmTiming(const EmPlanDiagnostics& d)
+{
+    // 横向边界和静态障碍物并行投影，共用 lat_project_filter_ms 这段墙钟时间。
+    return fmt::format(" static={} dynamic={} static_kept={} st_blocks={} classify_ms={:.3f}"
+                       " lat_ms={:.3f} lat_prepare_ms={:.3f} lat_project_filter_ms={:.3f} lat_dp_ms={:.3f}"
+                       " lat_corridor_ms={:.3f} lat_qp_ms={:.3f} lat_output_ms={:.3f}"
+                       " lon_ms={:.3f} lon_prepare_ms={:.3f} lon_st_graph_ms={:.3f} lon_dp_ms={:.3f}"
+                       " lon_qp_ms={:.3f} lon_sample_ms={:.3f}",
+                       d.static_count, d.dynamic_count, d.static_kept, d.st_blocks, d.classify_ms,
+                       d.lat.total_ms, d.lat.prepare_ms, d.lat.obstacles_ms, d.lat.dp_ms,
+                       d.corridor_ms, d.lat.qp_ms, d.lat.output_ms,
+                       d.lon.total_ms, d.lon.prepare_ms, d.lon.obstacles_ms, d.lon.dp_ms,
+                       d.lon.qp_ms, d.lon.output_ms);
+}
+
 double SquaredDistance(const Position& a, const Position& b)
 {
     const double dx = a.x - b.x;
@@ -56,6 +78,10 @@ int FindClosestLinePoint(const LocalTrajectory& path, const Position& position,
 
 Plan::Plan(rclcpp::Node::SharedPtr nh):nh(nh)
 {    
+    auto* pool = DataPool::getInstance();
+    if (pool->plan_type == 3) {
+        emplan_ptr = std::make_unique<EmPlanner>(pool->get_emplan_config());
+    }
     const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::duration<double>(DataPool::getInstance()->run_dt));
     run_timer = rclcpp::create_timer(nh, nh->get_clock(), period,
@@ -66,18 +92,31 @@ Plan::Plan(rclcpp::Node::SharedPtr nh):nh(nh)
     smooth_path_ptr = nh->create_publisher<nav_msgs::msg::Path>("/smooth_path",5);
 }
 void Plan::run()
-{       
-    auto m_left_bound = DataPool::getInstance()->get_left_bound();
-    auto m_right_bound = DataPool::getInstance()->get_right_bound();
-    auto m_obstacle_group = DataPool::getInstance()->get_obstacle_group();
-    auto m_ref_line = DataPool::getInstance()->get_ref_line();
-    auto m_occupancy_grid = DataPool::getInstance()->get_occupancy_grid();
-    auto m_current_position = DataPool::getInstance()->get_currect_position();
-    
-    //检查路径是否有效
-    if(!CheckPathData(m_left_bound,m_right_bound,m_ref_line))
-    {
-        return ;
+{
+    const auto cycle_start = Clock::now();
+    const auto frame = ++plan_frame_;
+    auto* pool = DataPool::getInstance();
+    const int type = pool->plan_type;
+    auto m_left_bound = pool->get_left_bound();
+    auto m_right_bound = pool->get_right_bound();
+    auto m_obstacle_group = pool->get_obstacle_group();
+    auto m_ref_line = pool->get_ref_line();
+    auto m_occupancy_grid = pool->get_occupancy_grid();
+    auto m_current_position = pool->get_currect_position();
+
+    // 消息新鲜度继续使用 ROS 时间，计算耗时使用不受仿真时钟暂停影响的 steady_clock。
+    const double age = nh->now().seconds() - pool->location_receive_time.seconds();
+    const char* input_error = nullptr;
+    if (age > 0.2) input_error = "stale location";
+    else if (m_ref_line.empty()) input_error = "missing reference";
+    else if (m_left_bound.empty()) input_error = "missing left bound";
+    else if (m_right_bound.empty()) input_error = "missing right bound";
+    if (input_error) {
+        LOG_ERROR("plan_failed frame={} type={} reason=input.{} location_age_s={:.4f} "
+                  "ref={} left={} right={} cycle_ms={:.3f}",
+                  frame, type, input_error, age, m_ref_line.size(), m_left_bound.size(),
+                  m_right_bound.size(), Milliseconds(cycle_start, Clock::now()));
+        return;
     }
 
     //判断是否到达目标点    
@@ -86,7 +125,9 @@ void Plan::run()
         trajectory_path.flag_stop = 2;
         trajectory_path.waypoint.clear();
         VisualizationPath();
-        return ;
+        LOG_INFO("plan_timing frame={} type={} status=arrived cycle_ms={:.3f}",
+                 frame, type, Milliseconds(cycle_start, Clock::now()));
+        return;
     }
 
     //获取当前规划所需的路段中心线与边界
@@ -97,15 +138,17 @@ void Plan::run()
     
     // 获取规划的起始点、待拼接轨迹
     start_plan_point = GetStartPlanPoint(m_current_position, last_local_trajectory, DataPool::getInstance()->run_dt);
-    LOG_INFO("get start point! x,y,yaw: {}, {}, {}", start_plan_point.x, start_plan_point.y, start_plan_point.yaw);
+    LOG_INFO("plan_start frame={} x={} y={} yaw={} v={} a={}", frame, start_plan_point.x,
+             start_plan_point.y, start_plan_point.yaw, start_plan_point.v, start_plan_point.a);
 
     //规划局部路径
-    rclcpp::Time t1 = nh->now();
-    if(DataPool::getInstance()->plan_type == 1)//（lattic plan）
+    EmPlanDiagnostics diagnostics;
+    const auto plan_start = Clock::now();
+    if(type == 1)//（lattic plan）
     {
         plan_result = lattic_plan_ptr->run(start_plan_point, ref_line_section, left_bound_section, right_bound_section, m_obstacle_group);
         smooth_path = lattic_plan_ptr->smooth_path;
-    }else if(DataPool::getInstance()->plan_type == 2)// ilqr plan
+    }else if(type == 2)// ilqr plan
     {
         Eigen::Vector4d x0 = {start_plan_point.x, start_plan_point.y, start_plan_point.v, start_plan_point.yaw};
         
@@ -114,28 +157,50 @@ void Plan::run()
         std::vector<RoutingLine> obs_preds;
         obs_preds.clear();
         Eigen::Vector2d road_boaders = {10,-10};
-        auto cilqr_start_time = nh->now();
+        const auto cilqr_start_time = Clock::now();
         auto[u_new,x_new] = cilqr_ptr->solve(x0, ref_waypoints, target_v, obs_preds, road_boaders);
-        LOG_INFO("ilqr cost time: {}", (nh->now().seconds() - cilqr_start_time.seconds()));
+        LOG_INFO("ilqr frame={} solve_ms={:.3f}", frame, Milliseconds(cilqr_start_time, Clock::now()));
         plan_result = PathTransform(start_plan_point,x_new);
+    }else if(type == 3)// em plan
+    {
+        constexpr bool iteration_mode = true; // true:迭代模式，false:非迭代模式
+        plan_result = emplan_ptr->run(start_plan_point, ref_line_section, left_bound_section,
+                                      right_bound_section, m_obstacle_group, last_local_trajectory,
+                                      &diagnostics, iteration_mode);
+    } else {
+        plan_result.clear();
+        diagnostics.failure = "unsupported plan_type";
     }
-    auto plan_time = (nh->now().seconds() - t1.seconds());
-    LOG_INFO("plan time : {}", plan_time);
-        
+    const auto plan_end = Clock::now();
+    if (plan_result.empty()) {
+        if (diagnostics.failure.empty()) {
+            diagnostics.failure = type == 1 ? "lattice no valid path" :
+                                  type == 2 ? "ilqr empty solution" : "em empty trajectory";
+        }
+        LOG_ERROR("plan_failed frame={} type={} reason={} start_us={} x={:.4f} y={:.4f} yaw={:.4f} "
+                  "v={:.4f} a={:.4f} ref={} left={} right={} obstacles={} plan_ms={:.3f}",
+                  frame, type, diagnostics.failure, start_plan_point.time, start_plan_point.x,
+                  start_plan_point.y, start_plan_point.yaw, start_plan_point.v, start_plan_point.a,
+                  ref_line_section.size(), left_bound_section.size(), right_bound_section.size(),
+                  m_obstacle_group.size(), Milliseconds(plan_start, plan_end));
+    }
+
     //拼接轨迹
     if(!plan_result.empty())
     {
         toll_trajectory = stitch_trajectory;
         toll_trajectory.insert(toll_trajectory.end(), plan_result.begin(), plan_result.begin() + plan_result.size());
-        CalcOnlyKappa(toll_trajectory,stitch_trajectory.size());
+        // CalcOnlyKappa(toll_trajectory,stitch_trajectory.size());
     }
     else
     {
         stitch_trajectory.clear();
         toll_trajectory.clear();
+        last_local_trajectory.clear();
     }
 
-    LOG_INFO("stitch_trajectory size : {}plan_result size : {}toll_trajectory size: {}", stitch_trajectory.size(), plan_result.size(), toll_trajectory.size());
+    LOG_INFO("plan_stitch frame={} previous={} planned={} total={}",
+             frame, stitch_trajectory.size(), plan_result.size(), toll_trajectory.size());
     
     //将所有轨迹点拼成一条日志，一次性打印
     std::string trajectory_log;
@@ -158,32 +223,16 @@ void Plan::run()
     
     //可视化轨迹
     VisualizationPath();
+
+    const auto cycle_end = Clock::now();
+    LOG_INFO("plan_timing frame={} type={} status={} points={} cycle_ms={:.3f} prepare_ms={:.3f} "
+             "plan_ms={:.3f} post_ms={:.3f}{}",
+             frame, type, plan_result.empty() ? "failed" : "ok", plan_result.size(),
+             Milliseconds(cycle_start, cycle_end), Milliseconds(cycle_start, plan_start),
+             Milliseconds(plan_start, plan_end), Milliseconds(plan_end, cycle_end),
+             type == 3 ? EmTiming(diagnostics) : std::string{});
 }
 
-bool Plan::CheckPathData(LocalTrajectory m_left_bound, LocalTrajectory m_right_bound, LocalTrajectory m_ref_line)
-{
-    if((nh->now().seconds() - DataPool::getInstance()->location_receive_time.seconds()) > 0.2)
-    {
-        LOG_ERROR("no location data!!!!");
-        return false;
-    }
-    if(m_ref_line.empty())
-    {
-        LOG_ERROR("no ref line!!!!");
-        return false;
-    }
-    if(m_left_bound.empty())
-    {
-        LOG_ERROR("no left bound!!!!");
-        return false;
-    }
-    if(m_right_bound.empty())
-    {
-        LOG_ERROR("no right bound!!!!");
-        return false;
-    }
-    return true;
-}
 LocalTrajectory Plan::PathTransform(Position ego_state, Eigen::MatrixX4d path)
 {
     LocalTrajectory local_path;
@@ -343,7 +392,7 @@ bool Plan::ControlWeak(Position desire_position, Position current_position)
 {
     double error_d = std::hypot(desire_position.x - current_position.x,desire_position.y - current_position.y);
     double error_p = fabs(desire_position.yaw - current_position.yaw);
-    if((error_d < 5.0) && (error_p < 30.0 / 180.0 * 3.14159))
+    if((error_d < 5.0) && (error_p < 30.0 / 180.0 * 3.14159) && (fabs(desire_position.v - current_position.v) < 5.0))
     {
         return true;//控住了
     }
